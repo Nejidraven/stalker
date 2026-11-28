@@ -41,6 +41,13 @@ const TP_AIM := {
 	"machine_gun": Transform3D(Basis(Vector3(-1.00000, 0.00000, 0.00000), Vector3(0.00000, 1.00000, 0.00000), Vector3(0.00000, 0.00000, -1.00000)), Vector3(-0.09000, 0.35000, 0.47000)),
 	"pistol": Transform3D(Basis(Vector3(-1.00000, 0.00000, 0.00000), Vector3(0.00000, 1.00000, 0.00000), Vector3(0.00000, 0.00000, -1.00000)), Vector3(-0.09000, 0.33000, 0.52000)),
 }
+## Положение оружия лёжа в координатах кости Chest (третье лицо), из gen_prone.py
+const TP_PRONE := {
+	"rifle": Transform3D(Basis(Vector3(-1.00000, 0.00000, 0.00000), Vector3(0.00000, 0.17365, -0.98481), Vector3(0.00000, -0.98481, -0.17365)), Vector3(-0.08000, 0.78615, 0.03334)),
+	"machine_gun": Transform3D(Basis(Vector3(-1.00000, 0.00000, 0.00000), Vector3(0.00000, 0.17365, -0.98481), Vector3(0.00000, -0.98481, -0.17365)), Vector3(-0.08000, 0.78615, 0.03334)),
+	"pistol": Transform3D(Basis(Vector3(-1.00000, 0.00000, 0.00000), Vector3(0.00000, 0.17365, -0.98481), Vector3(0.00000, -0.98481, -0.17365)), Vector3(-0.08000, 0.66624, 0.02235)),
+	"shotgun": Transform3D(Basis(Vector3(-1.00000, 0.00000, 0.00000), Vector3(0.00000, 0.17365, -0.98481), Vector3(0.00000, -0.98481, -0.17365)), Vector3(-0.08000, 0.78615, 0.03334)),
+}
 
 ## Прицельные приспособления в системе координат модели оружия (x вправо, y вверх, z назад):
 ## [целик, мушка]. Взято с моделей: по ним оружие в прицеливании ставится так, чтобы
@@ -51,6 +58,8 @@ const SIGHTS := {
 	"shotgun": [Vector3(0.0, 0.076, 0.056), Vector3(0.0, 0.037, -0.384)],
 	"pistol": [Vector3(0.0, 0.0, 0.013), Vector3(0.0, -0.003, -0.187)],
 }
+
+var _crawl_sway_w := 0.0
 
 enum Mode { SINGLE, AUTO }
 
@@ -187,6 +196,33 @@ func _ready() -> void:
 	_base_fov = _camera.fov
 	_build_nodes()
 	_setup_input_map()
+	_preload_weapon_assets()
+
+
+## Тяжёлые модели и текстуры оружия грузим в фоне при старте: иначе первое взятие ножа или дробовика
+## в слот читает их с диска прямо в кадре и игра замирает на секунду.
+func _preload_weapon_assets() -> void:
+	var dir := DirAccess.open("res://resources/items")
+	if dir == null:
+		return
+	var paths: Array[String] = ["res://assets/shotgun_shell.glb"]
+	for f in dir.get_files():
+		var fn := f.trim_suffix(".remap")
+		if not fn.ends_with(".tres"):
+			continue
+		var res := load("res://resources/items/" + fn)
+		if res == null or res.get("model_path") == null:
+			continue
+		var mp := String(res.get("model_path"))
+		if mp == "":
+			continue
+		paths.append(mp)
+		paths.append(mp.replace(".glb", "_mag.glb"))
+		paths.append(mp.replace(".glb", "_orm.png"))
+		paths.append(String(res.get("hands_path")))
+	for pth in paths:
+		if pth != "" and ResourceLoader.exists(pth):
+			ResourceLoader.load_threaded_request(pth)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -212,8 +248,9 @@ func _process(delta: float) -> void:
 	var armed := current != null
 	var sprinting: bool = _player.call("is_sprinting")
 
-	# Прицеливание (ПКМ): не во время бега и перезарядки
-	var want_aim := armed and not (armed and current.melee) and not _reloading and not sprinting \
+	# Прицеливание (ПКМ): не во время бега, перезарядки и перехода в положение лёжа
+	var prone_trans := _player.has_method("is_prone_transitioning") and bool(_player.call("is_prone_transitioning"))
+	var want_aim := armed and not (armed and current.melee) and not _reloading and not sprinting and not prone_trans \
 		and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("aim")
 	if want_aim != _aiming:
 		_aiming = want_aim
@@ -303,15 +340,18 @@ func _update_weapon_motion(delta: float, arm: Node3D, first_person: bool) -> voi
 
 	# Бег: ствол опущен и уведён в сторону
 	var sprint_off := Vector3(-0.06, -0.05, 0.05) * _sprint_blend
-	var reload_off := Vector3(0.07, 0.02, -0.12) * reload_k * (0.0 if sg_gun else 1.0)   # оружие уходит вправо и вперёд от камеры, чтобы руки со сменой магазина были в кадре и не закрывали обзор
+	# Для магазинного оружия крен положительный (+0.22), чтобы левое плечо уходило вниз за экран, а не в камеру
+	var reload_off := Vector3(0.05, 0.06, -0.14) * reload_k * (0.0 if sg_gun else 1.0)
+	var reload_pitch := (0.12 if sg_gun else 0.20) * reload_k
+	var reload_roll := (-0.8 if sg_gun else 0.22) * reload_k
 	var draw_off := Vector3(0.05, -0.32, 0.12) * draw_k
 	var sway_k := 2.5 if current.melee else 1.0   # нож заметнее реагирует на поворот камеры
 	var sway_pos := Vector3(-_sway.y * 0.35, _sway.x * 0.35, 0.0) if current.melee else Vector3.ZERO
 	_model_holder.position = current.hold_offset + sway_pos + Vector3(0.0, 0.0, _kick) + bob + sprint_off + run_sway_pos + reload_off + draw_off + _atk_pos
 	_model_holder.rotation = Vector3(
-		_sway.x * sway_k + _kick_rot + deg_to_rad(current.fp_pitch_deg) + _atk_rot.x - 0.35 * _sprint_blend + run_sway_rot.x + 0.12 * reload_k - 0.9 * draw_k + _ads_extra() - _sight_tilt() * _aim_blend,
+		_sway.x * sway_k + _kick_rot + deg_to_rad(current.fp_pitch_deg) + _atk_rot.x - 0.35 * _sprint_blend + run_sway_rot.x + reload_pitch - 0.9 * draw_k + _ads_extra() - _sight_tilt() * _aim_blend,
 		_sway.y * sway_k + 0.55 * _sprint_blend + run_sway_rot.y + 0.25 * draw_k + _atk_rot.y,
-		-0.8 * reload_k + run_sway_rot.z + 0.3 * draw_k + clampf(-_sway.y * 0.6 * sway_k, -0.25, 0.25) + _atk_rot.z
+		reload_roll + run_sway_rot.z + 0.3 * draw_k + clampf(-_sway.y * 0.6 * sway_k, -0.25, 0.25) + _atk_rot.z
 	)
 	if _hands != null and is_instance_valid(_hands):
 		_hands.visible = first_person   # руки видны только от первого лица
@@ -360,8 +400,11 @@ func _physics_process(delta: float) -> void:
 		return
 	if _player.call("is_sprinting"):
 		return   # на бегу оружие опущено, стрелять нельзя
-	if (String(current.fp_pose) == "rifle" or String(current.fp_pose) == "machine_gun" or String(current.fp_pose) == "shotgun") and not bool(_player.call("is_first_person")) and not (_aiming and _tp_aim_blend > 0.5):
-		return   # автомат и пулемёт от третьего лица в расслабленной позе: стрелять нельзя (пистолет в позе «наготове» можно)
+	if _player.has_method("is_prone_transitioning") and bool(_player.call("is_prone_transitioning")):
+		return
+	var prone_now: bool = _player.has_method("is_prone") and bool(_player.call("is_prone"))
+	if (String(current.fp_pose) == "rifle" or String(current.fp_pose) == "machine_gun" or String(current.fp_pose) == "shotgun") and not bool(_player.call("is_first_person")) and not (_aiming and _tp_aim_blend > 0.5) and not prone_now:
+		return   # автомат и пулемёт от третьего лица в расслабленной позе: стрелять нельзя (пистолет и лёжа можно)
 
 	if current.melee:
 		if Input.is_action_just_pressed("fire"):
@@ -1059,6 +1102,23 @@ func _update_tp_weapon(first_person: bool) -> void:
 		var pitch := lerpf(float(pth[2]), pitch_low, k)
 		_tp_model.transform = Transform3D(Basis(Vector3.UP, deg_to_rad(yaw_low)) * Basis(Vector3.RIGHT, deg_to_rad(pitch)) * Basis(Vector3.UP, PI), Vector3(ro.x, ro.z - 1.242, -ro.y))
 	# Отдача в третьем лице: оружие толкает назад и подбрасывает ствол (у автомата слабее)
+	var prone_w := float(_player.call("get_prone_blend")) if _player.has_method("get_prone_blend") else 0.0
+	if prone_w > 0.001 and TP_PRONE.has(kind):
+		var gw := smoothstep(0.15, 0.85, prone_w)
+		var prone_tf := TP_PRONE[kind] as Transform3D
+		if _draw_t < 1.0:
+			# оружие достают лёжа: выезжает из-под тела к положению для стрельбы
+			var dk := smoothstep(0.0, 1.0, _draw_t)
+			prone_tf.origin += Vector3(0.12, -0.04, -0.32) * (1.0 - dk)
+		_tp_model.transform = _tp_model.transform.interpolate_with(prone_tf, gw)
+		# при ползании оружие движется вместе с руками (те же формулы, что gun_sway в gen_prone)
+		var cph := float(_player.call("get_crawl_phase")) if _player.has_method("get_crawl_phase") else -1.0
+		_crawl_sway_w = move_toward(_crawl_sway_w, 1.0 if cph >= 0.0 else 0.0, get_process_delta_time() * 6.0)
+		if _crawl_sway_w > 0.001 and cph >= 0.0:
+			var sw := Vector3(0.02 * cos(TAU * cph), 0.012 * absf(sin(TAU * cph)), -0.04 * sin(TAU * cph))
+			var tpp := _tp_model.transform
+			tpp.origin += sw * _crawl_sway_w * gw
+			_tp_model.transform = tpp
 	var rk := 1.0 if kind == "pistol" else 0.55
 	var tpt := _tp_model.transform
 	tpt.origin += Vector3(0.0, 0.0, -_kick * 0.5 * rk + 0.0)
@@ -1139,6 +1199,18 @@ func _make_mag(model: Node3D) -> Node3D:
 	for node in mag.find_children("*", "GeometryInstance3D", true, false):
 		(node as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_polish_gun(mag, current.model_path)
+	# В магазине есть открытые срезы (модель отрезана от оружия): рисуем обе стороны граней,
+	# чтобы вместо дыры была видна внутренняя стенка
+	for node in mag.find_children("*", "MeshInstance3D", true, false):
+		var mi := node as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		for i in mi.mesh.get_surface_count():
+			var src := mi.get_active_material(i) as BaseMaterial3D
+			if src != null:
+				var dm := src.duplicate() as BaseMaterial3D
+				dm.cull_mode = BaseMaterial3D.CULL_DISABLED
+				mi.set_surface_override_material(i, dm)
 	model.add_child(mag)
 	return mag
 

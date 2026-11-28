@@ -24,6 +24,7 @@ var _tilt_tween: Tween
 
 
 func _ready() -> void:
+	add_to_group("target_dummy")
 	health = max_health
 	_build_model()
 	_build_label()

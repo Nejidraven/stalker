@@ -16,6 +16,7 @@ var _player: Node3D = null
 
 
 func _ready() -> void:
+	add_to_group("radiation_zone")
 	collision_layer = 0
 	collision_mask = 1
 	monitoring = true

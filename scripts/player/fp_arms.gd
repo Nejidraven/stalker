@@ -24,6 +24,8 @@ var _hand_attach: BoneAttachment3D
 var _run_k: float = 0.0   # 1 — нож и бег: руки стоят на теле, как у третьего лица, а не на оружии
 var _reload_on: bool = false
 var _hand_l_attach: BoneAttachment3D
+var _pda_on: bool = false
+var _pda_sway := Transform3D.IDENTITY
 var _left_hide: float = 0.0   # 1 — левая рука свёрнута (удар ножом: рука едет вместе с ножом и мелькала бы перед камерой)
 
 
@@ -57,7 +59,9 @@ func _ready() -> void:
 		for anim_name: StringName in _anim.get_animation_list():
 			var anim := _anim.get_animation(anim_name)
 			if anim != null:
-				anim.loop_mode = Animation.LOOP_NONE if String(anim_name).ends_with("_reload") else Animation.LOOP_LINEAR
+				var s := String(anim_name)
+				var one_shot := s.ends_with("_reload") or s.begins_with("jump") or s.begins_with("prone_down") or s.begins_with("prone_up") or s.begins_with("draw_") or s.begins_with("attack_") or s.begins_with("pda_")
+				anim.loop_mode = Animation.LOOP_NONE if one_shot else Animation.LOOP_LINEAR
 		play("idle", 1.0)
 	_ok = true
 
@@ -69,7 +73,7 @@ func is_ready_ok() -> bool:
 
 ## Включает анимацию по имени (с суффиксом «_loop» или без) и задаёт её скорость.
 func play(base: String, speed: float) -> void:
-	if _anim == null or _reload_on:
+	if _anim == null or _reload_on or _pda_on:
 		return
 	var anim_name := ""
 	if _anim.has_animation(base):
@@ -83,7 +87,14 @@ func play(base: String, speed: float) -> void:
 		var gait_next := anim_name.contains("walk") or anim_name.contains("run")
 		if gait_now and gait_next and _anim.current_animation_length > 0.0:
 			phase = fposmod(_anim.current_animation_position / _anim.current_animation_length, 1.0)
-		_anim.play(anim_name, BLEND)
+		# Смена оружия (в руки взяли, убрали или сменили на другое): позу рук меняем сразу, без перетекания.
+		# Оружие и руки стоят в одной системе координат, и плавный переход виден как отстающие или падающие руки.
+		var blend := BLEND
+		var cur_fp := cur.begins_with("fp_")
+		var next_fp := anim_name.begins_with("fp_")
+		if cur_fp != next_fp or (cur_fp and next_fp and cur.get_slice("_", 1) != anim_name.get_slice("_", 1)):
+			blend = 0.0
+		_anim.play(anim_name, blend)
 		if phase >= 0.0:
 			_anim.seek(phase * _anim.current_animation_length, false)
 	_anim.speed_scale = speed
@@ -111,6 +122,25 @@ func seek_reload(kind: String, u: float) -> void:
 	_anim.seek(u * _anim.get_animation(n).length, true)
 
 
+## КПК: время анимации pda_up задаёт код КПК (доля 0..1), отрицательное значение выключает режим.
+func pda_pose(u: float, sway: Transform3D = Transform3D.IDENTITY) -> void:
+	_pda_sway = sway
+	if _anim == null or not _anim.has_animation("pda_up"):
+		return
+	if u < 0.0:
+		if _pda_on:
+			_pda_on = false
+			_anim.speed_scale = 1.0
+			play("idle", 1.0)
+		return
+	if not _pda_on:
+		_pda_on = true
+		_reload_on = false
+		_anim.play("pda_up", 0.0)
+	_anim.speed_scale = 0.0
+	_anim.seek(clampf(u, 0.0, 1.0) * _anim.get_animation("pda_up").length, true)
+
+
 func end_reload() -> void:
 	_reload_on = false
 
@@ -126,13 +156,18 @@ func get_hand_l() -> Node3D:
 
 
 func set_speed(speed: float) -> void:
-	if _anim != null and not _reload_on:
+	if _anim != null and not _reload_on and not _pda_on:
 		_anim.speed_scale = speed
 
 
 func _process(delta: float) -> void:
 	visible = _ok and _player.call("is_fp_settled") and float(_player.get("health")) > 0.0
 	if not visible:
+		return
+	if _pda_on:
+		# КПК: руки жёстко привязаны к камере, как и сам КПК
+		var cam := _spring_arm.get_node("Camera3D") as Node3D
+		global_transform = cam.global_transform * _pda_sway * Transform3D(Basis.IDENTITY, Vector3(0.0, -EYE_HEIGHT, BODY_BACK))
 		return
 	var weapon: Variant = _weapons.get("current") if _weapons != null else null
 	_update_left_arm(weapon)
@@ -141,7 +176,9 @@ func _process(delta: float) -> void:
 			and float(_player.call("get_move_speed")) >= float(_player.get("anim_run_threshold"))
 	_run_k = move_toward(_run_k, 1.0 if knife_run else 0.0, delta * 5.0)
 	var yaw := Basis(Vector3.UP, _spring_arm.global_rotation.y)
-	var body_xf := Transform3D(yaw, _player.global_position + yaw * Vector3(0.0, 0.0, BODY_BACK))
+	var prone_t: float = float(_player.call("get_prone_blend")) if _player.has_method("get_prone_blend") else 0.0
+	var body_back := lerpf(BODY_BACK, 0.68, prone_t)
+	var body_xf := Transform3D(yaw, _player.global_position + yaw * Vector3(0.0, 0.0, body_back))
 	if weapon != null:
 		# Руки стоят в системе координат оружия: тело модели сдвинуто так, чтобы камера
 		# оказалась там же, где при запекании поз

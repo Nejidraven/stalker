@@ -11,6 +11,8 @@ signal radiation_changed(current: float, maximum: float, exposure: float)
 @export_group("Движение")
 @export var walk_speed: float = 1.8
 @export var run_speed: float = 3.8
+@export var crawl_speed: float = 1.0
+@export var prone_anim_speed: float = 1.35
 @export var jump_velocity: float = 4.5
 @export var acceleration: float = 14.0
 @export var air_control: float = 0.4
@@ -86,12 +88,21 @@ var _bob_blend: float = 0.0
 var _anim: AnimationPlayer
 var _draw_anim: AnimationPlayer   # второй плеер: доставание двигает только руки, ноги идут как шли
 var _draw_prev_t: float = 1.0
+var _prone_wkey: String = ""
 var _reload_serial_prev: int = 0
 var _sg_prev_active: bool = false
 var _atk_serial_prev: int = 0
 var _head_aim: SkeletonModifier3D
 var _aim_cam: float = 0.0
 var _fp_arms: Node3D
+
+enum Stance { STAND, PRONE_DOWN, PRONE, PRONE_UP }
+var _stance: Stance = Stance.STAND
+var _stance_t: float = 0.0
+var _stance_dur: float = 0.65
+var _prone_blend: float = 0.0
+var _jump_played: bool = false
+@onready var _col_shape: CollisionShape3D = $CollisionShape3D
 
 
 func _ready() -> void:
@@ -100,6 +111,8 @@ func _ready() -> void:
 	stamina = max_stamina
 	_spawn_point = global_position
 	_setup_input_map()
+	if _col_shape != null and _col_shape.shape != null:
+		_col_shape.shape = _col_shape.shape.duplicate()
 	# Камера не должна упираться в капсулу самого игрока
 	spring_arm.add_excluded_object(get_rid())
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -108,6 +121,7 @@ func _ready() -> void:
 	_arm_base_y = spring_arm.position.y
 	_setup_animation()
 	_setup_fp_arms()
+	_setup_pda()
 	if start_first_person:
 		_set_view(true, true)
 
@@ -116,8 +130,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var sens := mouse_sensitivity * look_scale
 		spring_arm.rotation.y -= event.relative.x * sens
-		var pitch_min := fp_min_pitch_deg if _first_person else min_pitch_deg
-		var pitch_max := fp_max_pitch_deg if _first_person else max_pitch_deg
+		var pitch_min := lerpf(fp_min_pitch_deg if _first_person else min_pitch_deg, -45.0 if _first_person else -35.0, _prone_blend)
+		var pitch_max := lerpf(fp_max_pitch_deg if _first_person else max_pitch_deg, 65.0 if _first_person else 30.0, _prone_blend)
 		spring_arm.rotation.x = clampf(
 			spring_arm.rotation.x - event.relative.y * sens,
 			deg_to_rad(pitch_min),
@@ -151,15 +165,40 @@ func _physics_process(delta: float) -> void:
 	var direction: Vector3 = yaw_basis * Vector3(input_dir.x, 0.0, input_dir.y)
 	var moving := direction.length() > 0.1
 
+	if Input.is_action_just_pressed("prone") and is_on_floor():
+		if _stance == Stance.STAND:
+			_start_prone_transition(Stance.PRONE_DOWN)
+		elif _stance == Stance.PRONE:
+			_start_prone_transition(Stance.PRONE_UP)
+
+	if _stance == Stance.PRONE_DOWN:
+		_stance_t = minf(_stance_t + delta / maxf(_stance_dur, 0.1), 1.0)
+		_prone_blend = _stance_t
+		_update_stance_collision()
+		if _stance_t >= 1.0:
+			_stance = Stance.PRONE
+			_prone_blend = 1.0
+	elif _stance == Stance.PRONE_UP:
+		_stance_t = minf(_stance_t + delta / maxf(_stance_dur, 0.1), 1.0)
+		_prone_blend = 1.0 - _stance_t
+		_update_stance_collision()
+		if _stance_t >= 1.0:
+			_stance = Stance.STAND
+			_prone_blend = 0.0
+
 	if is_on_floor():
-		_sprinting = Input.is_action_pressed("sprint") and moving and not _exhausted and stamina > 0.0
-		if Input.is_action_just_pressed("jump") and stamina >= jump_cost:
+		_sprinting = (_stance == Stance.STAND) and Input.is_action_pressed("sprint") and moving and not _exhausted and stamina > 0.0
+		if _stance == Stance.STAND and Input.is_action_just_pressed("jump") and stamina >= jump_cost:
 			velocity.y = jump_velocity
 			_spend_stamina(jump_cost)
 	else:
 		velocity += get_gravity() * delta
 
-	var speed: float = (run_speed if _sprinting else walk_speed) * move_scale
+	var speed: float = 0.0
+	if _stance == Stance.STAND:
+		speed = (run_speed if _sprinting else walk_speed) * move_scale
+	elif _stance == Stance.PRONE:
+		speed = crawl_speed * move_scale
 	var accel: float = acceleration if is_on_floor() else acceleration * air_control
 
 	velocity.x = move_toward(velocity.x, direction.x * speed, accel * delta)
@@ -167,11 +206,12 @@ func _physics_process(delta: float) -> void:
 
 	# Модель плавно поворачивается в сторону движения
 	var aiming_now: bool = _weapons != null and bool(_weapons.get("_aiming"))
-	if aiming_now:
-		visual.rotation.y = lerp_angle(visual.rotation.y, spring_arm.rotation.y, turn_speed * delta)
-	elif moving:
-		var target_yaw: float = atan2(-direction.x, -direction.z)
-		visual.rotation.y = lerp_angle(visual.rotation.y, target_yaw, turn_speed * delta)
+	if not is_prone_transitioning():
+		if aiming_now or (_first_person and _stance == Stance.PRONE):
+			visual.rotation.y = lerp_angle(visual.rotation.y, spring_arm.rotation.y, turn_speed * delta)
+		elif moving:
+			var target_yaw: float = atan2(-direction.x, -direction.z)
+			visual.rotation.y = lerp_angle(visual.rotation.y, target_yaw, turn_speed * lerpf(1.0, 0.55, _prone_blend) * delta)
 
 	move_and_slide()
 	_update_animation()
@@ -194,6 +234,27 @@ func take_damage(amount: float) -> void:
 
 func is_sprinting() -> bool:
 	return _sprinting
+
+
+func is_prone() -> bool:
+	return _stance == Stance.PRONE
+
+
+func is_prone_transitioning() -> bool:
+	return _stance == Stance.PRONE_DOWN or _stance == Stance.PRONE_UP
+
+
+func get_prone_blend() -> float:
+	return _prone_blend
+
+## Фаза цикла ползания 0..1 (-1, если сейчас не ползём) — для синхронного движения оружия
+func get_crawl_phase() -> float:
+	if _anim == null or not String(_anim.current_animation).begins_with("prone_crawl"):
+		return -1.0
+	var a := _anim.get_animation(_anim.current_animation)
+	if a == null or a.length <= 0.0:
+		return -1.0
+	return fposmod(_anim.current_animation_position / a.length, 1.0)
 
 
 ## Скорость по земле, м/с (для разброса и покачивания оружия)
@@ -219,18 +280,23 @@ func _process(delta: float) -> void:
 		aim_t = float(_weapons.get("_aim_blend"))
 	_aim_cam = aim_t
 	if _head_aim != null:
-		_head_aim.set("roll_deg", 13.0 * aim_t)
-		_head_aim.set("pitch_deg", clampf(-spring_arm.rotation.x, -0.6, 0.6) * 0.6 * aim_t * 57.2958)
+		_head_aim.set("roll_deg", 13.0 * aim_t * (1.0 - _prone_blend))
+		_head_aim.set("pitch_deg", clampf(-spring_arm.rotation.x, -0.6, 0.6) * 0.6 * aim_t * 57.2958 * (1.0 - _prone_blend))
+	if _prone_blend > 0.001:
+		var p_min := lerpf(fp_min_pitch_deg if _first_person else min_pitch_deg, -45.0 if _first_person else -35.0, _prone_blend)
+		var p_max := lerpf(fp_max_pitch_deg if _first_person else max_pitch_deg, 65.0 if _first_person else 30.0, _prone_blend)
+		spring_arm.rotation.x = clampf(spring_arm.rotation.x, deg_to_rad(p_min), deg_to_rad(p_max))
 	if not _first_person and (_view_tween == null or not _view_tween.is_running()):
 		spring_arm.spring_length = _third_person_length * lerpf(1.0, 0.72, aim_t)
 	var sh_target := 0.0 if _first_person else shoulder_offset * lerpf(1.0, 1.3, aim_t)
 	_shoulder_cur = lerpf(_shoulder_cur, sh_target, minf(delta * 10.0, 1.0))
-	spring_arm.position = Vector3(0.0, _arm_base_y - 0.06 * _aim_cam, 0.0) + Basis(Vector3.UP, spring_arm.rotation.y) * Vector3(_shoulder_cur, 0.0, 0.0)
+	var eye_y := lerpf(_arm_base_y, 0.38 if _first_person else 0.55, _prone_blend) - 0.06 * _aim_cam
+	spring_arm.position = Vector3(0.0, eye_y, 0.0) + Basis(Vector3.UP, spring_arm.rotation.y) * Vector3(_shoulder_cur, 0.0, 0.0)
 	var speed := get_move_speed() if is_on_floor() else 0.0
 	var target_blend := clampf(speed / run_speed, 0.0, 1.0)
 	_bob_blend = lerpf(_bob_blend, target_blend, minf(delta * 8.0, 1.0))
 	_bob_time += delta * (6.0 + speed * 1.1)
-	var strength := 1.6 if _sprinting else 1.0
+	var strength := (1.6 if _sprinting else 1.0) * lerpf(1.0, 0.4, _prone_blend)
 	if not _first_person:
 		strength *= 0.25
 	var bob := Vector3(
@@ -398,7 +464,9 @@ func _setup_animation() -> void:
 	for anim_name: StringName in _anim.get_animation_list():
 		var anim := _anim.get_animation(anim_name)
 		if anim != null:
-			anim.loop_mode = Animation.LOOP_LINEAR
+			var s := String(anim_name)
+			var one_shot := s.begins_with("jump") or s.begins_with("prone_down") or s.begins_with("prone_up") or s.begins_with("draw_") or s.contains("reload") or s.begins_with("attack_")
+			anim.loop_mode = Animation.LOOP_NONE if one_shot else Animation.LOOP_LINEAR
 	_setup_draw_layer()
 	var sk := visual.find_child("Skeleton3D", true, false) as Skeleton3D
 	if sk != null:
@@ -526,6 +594,12 @@ func _update_draw_layer() -> void:
 		elif _draw_anim.is_playing() and rl_cur.begins_with("reload_"):
 			_draw_anim.stop()
 	var t := float(_weapons.get("_draw_t"))
+	if _stance != Stance.STAND:
+		# лёжа руки плавно перетекают в позу с оружием через основную анимацию, без стоячего draw_*
+		if _draw_anim.is_playing() and String(_draw_anim.current_animation).begins_with("draw_"):
+			_draw_anim.stop()
+		_draw_prev_t = t
+		return
 	var anim_name := "draw_" + String(weapon.get("fp_pose"))
 	if t < 1.0 and (t < _draw_prev_t or not _draw_anim.is_playing()) and _draw_anim.has_animation(anim_name):
 		if t < _draw_prev_t:   # только что достали (или сменили) оружие
@@ -570,24 +644,109 @@ func _is_gait_anim(n: String) -> bool:
 	return n.contains("walk") or n.contains("run")
 
 
+func _armed_anim(prefix: String, armed: bool, kind: String) -> String:
+	if armed:
+		var n := _anim_name(prefix + "_" + kind)
+		if n != "":
+			return n
+	return _anim_name(prefix)
+
+
+func _start_prone_transition(next_stance: Stance) -> void:
+	_stance = next_stance
+	_stance_t = 0.0
+	_sprinting = false
+	_stance_dur = 0.65
+	if _anim == null:
+		return
+	var weapon: Variant = _weapons.get("current") if _weapons != null else null
+	var armed: bool = weapon != null
+	var kind := String(weapon.get("fp_pose")) if armed else "rifle"
+	var prefix := "prone_down" if next_stance == Stance.PRONE_DOWN else "prone_up"
+	var an := _armed_anim(prefix, armed, kind)
+	if an != "":
+		var a := _anim.get_animation(an)
+		if a != null and a.length > 0.05:
+			_stance_dur = a.length / maxf(prone_anim_speed, 0.2)
+		_anim.play(an, 0.12)
+		_anim.speed_scale = prone_anim_speed
+
+
+func _update_stance_collision() -> void:
+	if _col_shape == null:
+		return
+	var cap := _col_shape.shape as CapsuleShape3D
+	if cap != null:
+		cap.radius = lerpf(0.35, 0.25, _prone_blend)
+		cap.height = lerpf(1.8, 0.52, _prone_blend)
+		_col_shape.position.y = cap.height * 0.5
+
+
 ## Выбор анимации по скорости: стоит / идёт / бежит; с оружием в руках берутся версии *_rifle.
 func _update_animation() -> void:
 	if _anim == null:
 		return
 	_update_draw_layer()
-	if not is_on_floor():
-		_anim.speed_scale = 0.4   # в прыжке и падении поза почти замирает
-		if _fp_arms != null:
-			_fp_arms.call("set_speed", 0.4)
-		return
 	var weapon: Variant = _weapons.get("current") if _weapons != null else null
 	var armed: bool = weapon != null
 	var kind := "rifle"
 	if armed:
 		kind = String(weapon.get("fp_pose"))
+	var speed := get_move_speed()
+
+	if _stance == Stance.PRONE_DOWN or _stance == Stance.PRONE_UP:
+		var prefix := "prone_down" if _stance == Stance.PRONE_DOWN else "prone_up"
+		var an := _armed_anim(prefix, armed, kind)
+		if an != "" and _anim.current_animation != an:
+			_anim.play(an, 0.08)
+			var a := _anim.get_animation(an)
+			if a != null:
+				_anim.seek(_stance_t * a.length, false)
+		_anim.speed_scale = prone_anim_speed
+		if _fp_arms != null:
+			var fp_n := "fp_%s_idle" % kind if armed else prefix
+			_fp_arms.call("play", fp_n, prone_anim_speed if not armed else 1.0)
+		return
+
+	if _stance == Stance.PRONE:
+		var crawling := speed >= 0.15
+		var p_prefix := "prone_crawl" if crawling else "prone_idle"
+		var p_speed := clampf(speed / maxf(crawl_speed, 0.1), 0.4, 2.0) if crawling else 1.0
+		var an := _armed_anim(p_prefix, armed, kind)
+		var wkey := kind if armed else ""
+		var w_changed := wkey != _prone_wkey
+		_prone_wkey = wkey
+		if an != "":
+			if _anim.current_animation != an:
+				# при доставании/смене оружия лёжа — долгое плавное перетекание рук
+				_anim.play(an, 0.55 if w_changed else 0.18)
+			_anim.speed_scale = p_speed
+		if _fp_arms != null:
+			var fp_n := p_prefix
+			var fp_s := p_speed
+			if armed:
+				fp_n = "fp_%s_%s" % [kind, "walk" if crawling else "idle"]
+				fp_s = 0.7 if crawling else 1.0
+			_fp_arms.call("play", fp_n, fp_s)
+		return
+
+	if not is_on_floor():
+		if not _jump_played:
+			_jump_played = true
+			var j_anim := _armed_anim("jump", armed, kind)
+			if j_anim != "":
+				_anim.play(j_anim, 0.1)
+				_anim.speed_scale = 1.0
+		if _fp_arms != null:
+			if not armed or (kind == "knife" and speed >= anim_run_threshold):
+				_fp_arms.call("play", "jump", 1.0)
+			else:
+				_fp_arms.call("set_speed", 0.4)
+		return
+	_jump_played = false
+
 	var suffix := "_" + kind if armed else ""
 	var aiming: bool = armed and bool(_weapons.get("_aiming"))
-	var speed := get_move_speed()
 	var gait := "idle"
 	var anim_scale := 1.0
 	if speed >= anim_run_threshold:
@@ -626,6 +785,7 @@ func _setup_input_map() -> void:
 		"move_left": KEY_A,
 		"move_right": KEY_D,
 		"jump": KEY_SPACE,
+		"prone": KEY_Z,
 		"sprint": KEY_SHIFT,
 		"interact": KEY_E,
 		"inventory": KEY_TAB,
@@ -640,3 +800,10 @@ func _setup_input_map() -> void:
 		var key_event := InputEventKey.new()
 		key_event.physical_keycode = bindings[action]
 		InputMap.action_add_event(action, key_event)
+
+
+func _setup_pda() -> void:
+	var pda := Node3D.new()
+	pda.name = "Pda"
+	pda.set_script(load("res://scripts/player/pda.gd"))
+	add_child(pda)

@@ -29,6 +29,7 @@ var _zap_player: AudioStreamPlayer3D
 
 
 func _ready() -> void:
+	add_to_group("anomaly")
 	collision_layer = 0
 	collision_mask = 1   # реагируем на игрока (слой 1)
 	monitoring = true
