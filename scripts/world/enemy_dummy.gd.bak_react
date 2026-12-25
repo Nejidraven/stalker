@@ -1,0 +1,246 @@
+extends StaticBody3D
+## Враг «Эгрегор» (лёгкая броня). Пока это болванчик: стоит на месте, играет ту же анимацию покоя,
+## что и игрок (у него тот же риг), принимает попадания, падает и через время встаёт снова.
+## Попадание в голову наносит двойной урон.
+
+const MODEL_PATH := "res://assets/enemy_egregor.glb"
+const PLAYER_MODEL_PATH := "res://assets/stalker_character.glb"
+const BloodFx := preload("res://scripts/fx/blood_fx.gd")
+const Ragdoll := preload("res://scripts/fx/ragdoll.gd")
+const HIT_SOUND := "res://assets/audio/bullet_hit.wav"
+const HEAD_HEIGHT := 1.5
+
+@export var max_health: float = 150.0
+@export var respawn_time: float = 5.0
+@export var idle_animation: String = "idle_loop"
+@export var model_path: String = MODEL_PATH
+
+var health: float
+var _dead: bool = false
+var _label: Label3D
+var _hit_sound: AudioStreamPlayer3D
+var _fall_tween: Tween
+var _anim: AnimationPlayer
+var _stagger_tween: Tween
+var _last_hit: Vector3 = Vector3.ZERO
+var _last_dir: Vector3 = Vector3.FORWARD
+var _skeleton: Skeleton3D
+
+@onready var _pivot: Node3D = $Pivot
+@onready var _shape: CollisionShape3D = $CollisionShape3D
+
+
+func _ready() -> void:
+	add_to_group("target_dummy")
+	add_to_group("enemy")
+	health = max_health
+	_build_model()
+	_build_label()
+	_hit_sound = AudioStreamPlayer3D.new()
+	_hit_sound.stream = Fx.load_stream(HIT_SOUND, false)
+	_hit_sound.volume_db = -10.0
+	_hit_sound.unit_size = 8.0
+	add_child(_hit_sound)
+	_snap_to_ground()
+
+
+func _build_model() -> void:
+	if not ResourceLoader.exists(model_path):
+		push_warning("Enemy: нет модели %s" % model_path)
+		return
+	var scene := load(model_path) as PackedScene
+	if scene == null:
+		return
+	var model := scene.instantiate() as Node3D
+	for node in model.find_children("*", "GeometryInstance3D", true, false):
+		(node as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	_pivot.add_child(model)
+	_anim = model.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	AnimTweak.soften_walk(_anim)
+	_skeleton = model.find_child("Skeleton3D", true, false) as Skeleton3D
+	_borrow_player_idle(model)
+	_play_idle()
+
+
+## Берём анимации у игрока (stalker_character.glb): у манекена тот же риг, так что он стоит и двигается точно так же.
+func _borrow_player_idle(model: Node) -> void:
+	if _anim == null or not ResourceLoader.exists(PLAYER_MODEL_PATH):
+		return
+	var sk := model.find_child("Skeleton3D", true, false) as Skeleton3D
+	var src_scene := load(PLAYER_MODEL_PATH) as PackedScene
+	if sk == null or src_scene == null:
+		return
+	var src_root := src_scene.instantiate()
+	var src_player := src_root.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	if src_player != null:
+		var base_path := String(_anim.get_node(_anim.root_node).get_path_to(sk))
+		var lib: AnimationLibrary
+		if _anim.has_animation_library(""):
+			lib = _anim.get_animation_library("")
+		else:
+			lib = AnimationLibrary.new()
+			_anim.add_animation_library("", lib)
+		for an_name in src_player.get_animation_list():
+			if String(an_name).begins_with("fp_"):
+				continue
+			var anim := src_player.get_animation(an_name).duplicate() as Animation
+			var i := 0
+			while i < anim.get_track_count():
+				var tp := String(anim.track_get_path(i))
+				var bone := tp.get_slice(":", 1) if ":" in tp else ""
+				if bone == "" or sk.find_bone(bone) < 0:
+					anim.remove_track(i)
+					continue
+				anim.track_set_path(i, NodePath(base_path + ":" + bone))
+				i += 1
+			if lib.has_animation(an_name):
+				lib.remove_animation(an_name)
+			lib.add_animation(an_name, anim)
+	_apply_base_material(model, src_root)
+	src_root.free()
+
+
+## Лицо и кисти в glb брони — заглушка без текстуры; как и у игрока (SuitSkin), ставим материал модели игрока.
+func _apply_base_material(model: Node, src_root: Node) -> void:
+	var base_mat: Material = null
+	for mi: Node in src_root.find_children("*", "MeshInstance3D", true, false):
+		var m := mi as MeshInstance3D
+		if m.mesh == null:
+			continue
+		for i in m.mesh.get_surface_count():
+			var sm := m.get_active_material(i)
+			if sm != null and String(sm.resource_name).contains("f685e55a"):
+				base_mat = sm
+				break
+		if base_mat != null:
+			break
+	if base_mat == null:
+		return
+	for mi2: Node in model.find_children("*", "MeshInstance3D", true, false):
+		var m2 := mi2 as MeshInstance3D
+		if m2.mesh == null:
+			continue
+		for i in m2.mesh.get_surface_count():
+			var s2 := m2.mesh.surface_get_material(i)
+			if s2 != null and String(s2.resource_name).contains("f685e55a"):
+				m2.set_surface_override_material(i, base_mat)
+
+
+func _play_idle() -> void:
+	if _anim == null:
+		return
+	var n := ""
+	if _anim.has_animation(idle_animation):
+		n = idle_animation
+	elif _anim.has_animation(idle_animation.trim_suffix("_loop")):
+		n = idle_animation.trim_suffix("_loop")
+	if n == "":
+		return
+	_anim.get_animation(n).loop_mode = Animation.LOOP_LINEAR
+	_anim.play(n)
+
+
+## Ставит врага на землю: рельеф за пределами ровной площадки неровный.
+func _snap_to_ground() -> void:
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var query := PhysicsRayQueryParameters3D.create(
+		global_position + Vector3.UP * 40.0, global_position + Vector3.DOWN * 40.0, 1
+	)
+	query.exclude = [get_rid()]
+	var hit := get_world_3d().direct_space_state.intersect_ray(query)
+	if not hit.is_empty():
+		global_position.y = (hit["position"] as Vector3).y
+
+
+## Кровь и лёгкая отдача тела при попадании.
+func _hit_effects(point: Vector3, normal: Vector3, dealt: float, head: bool) -> void:
+	var cam := get_viewport().get_camera_3d()
+	var dir := (point - cam.global_position).normalized() if cam != null else -normal
+	_last_dir = dir
+	BloodFx.hit(self, point, normal, dir, dealt, head)
+	if _stagger_tween != null and _stagger_tween.is_valid():
+		_stagger_tween.kill()
+	if health > 0.0:
+		var lean := deg_to_rad(-6.0 if head else -3.5)
+		_stagger_tween = create_tween()
+		_stagger_tween.tween_property(_pivot, "rotation:x", lean, 0.05).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		_stagger_tween.tween_property(_pivot, "rotation:x", 0.0, 0.3).set_trans(Tween.TRANS_SINE)
+
+
+## Вызывается оружием. Возвращает true, если враг убит этим выстрелом.
+func apply_hit(damage: float, point: Vector3, normal: Vector3) -> bool:
+	if _dead:
+		return false
+	var head := to_local(point).y >= HEAD_HEIGHT
+	var dealt := damage * (2.0 if head else 1.0)
+	health = maxf(health - dealt, 0.0)
+	_last_hit = point
+	_hit_effects(point, normal, dealt, head)
+	_update_label()
+	_show_damage(point, dealt, head)
+	if _hit_sound.stream != null:
+		_hit_sound.play()
+	if health <= 0.0:
+		_die()
+		return true
+	return false
+
+
+func _die() -> void:
+	_dead = true
+	BloodFx.death(self, _last_hit)
+	_shape.set_deferred("disabled", true)
+	collision_layer = 0
+	if _stagger_tween != null and _stagger_tween.is_valid():
+		_stagger_tween.kill()
+	_pivot.rotation.x = 0.0
+	if _anim != null:
+		_anim.stop()
+	if _skeleton != null:
+		Ragdoll.start(_skeleton, _last_hit, _last_dir * 5.0)
+	get_tree().create_timer(respawn_time).timeout.connect(_revive)
+
+
+func _revive() -> void:
+	if _skeleton != null:
+		Ragdoll.stop(_skeleton)
+	health = max_health
+	_dead = false
+	_shape.set_deferred("disabled", false)
+	_play_idle()
+	_update_label()
+
+
+func _show_damage(point: Vector3, amount: float, head: bool) -> void:
+	var label := Label3D.new()
+	label.text = ("В ГОЛОВУ! -%d" if head else "-%d") % roundi(amount)
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.font_size = 48 if head else 36
+	label.pixel_size = 0.004
+	label.modulate = Color(1.0, 0.85, 0.2) if head else Color(1.0, 1.0, 1.0)
+	label.outline_size = 10
+	get_tree().current_scene.add_child(label)
+	label.global_position = point + Vector3(0.0, 0.15, 0.0)
+	var tween := label.create_tween()
+	tween.set_parallel(true)
+	tween.tween_property(label, "global_position:y", point.y + 0.9, 0.8)
+	tween.tween_property(label, "modulate:a", 0.0, 0.8).set_delay(0.3)
+	tween.chain().tween_callback(label.queue_free)
+
+
+func _build_label() -> void:
+	_label = Label3D.new()
+	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_label.font_size = 28
+	_label.pixel_size = 0.004
+	_label.outline_size = 8
+	_label.position = Vector3(0.0, 2.15, 0.0)
+	add_child(_label)
+	_update_label()
+
+
+func _update_label() -> void:
+	_label.text = "ЭГРЕГОР  %d / %d" % [roundi(health), roundi(max_health)]
+	_label.visible = not _dead

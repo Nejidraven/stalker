@@ -1,5 +1,5 @@
 extends Area3D
-## Предмет на земле. Игрок подбирает его клавишей E (через interactor.gd).
+## Предмет на земле. Игрок подбирает его клавишей F (через interactor.gd).
 ## Если у предмета задана world_model, на земле лежит настоящая модель (.glb),
 ## иначе — цветная коробка-заглушка.
 
@@ -18,6 +18,7 @@ func _ready() -> void:
 	var spin := randf() * TAU   # каждый предмет лежит под своим углом
 	_mesh.rotation.y = spin
 	_label.visible = false
+	UiStyle.style_label3d(_label, 44, UiStyle.BONE)
 	_spawn_model(spin)
 	_refresh_visuals()
 
@@ -70,3 +71,4 @@ func interact(player: Node) -> void:
 		return
 	if inventory.add_item(item, amount):
 		queue_free()
+const UiStyle := preload("res://scripts/ui/ui_style.gd")

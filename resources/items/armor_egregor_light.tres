@@ -1,0 +1,21 @@
+[gd_resource type="Resource" script_class="Armor" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/items/armor.gd" id="1_armor"]
+[ext_resource type="Texture2D" path="res://assets/icons/armor_egregor.png" id="2_icon"]
+
+[resource]
+script = ExtResource("1_armor")
+id = &"armor_egregor_light"
+display_name = "Лёгкий бронекостюм «Эгрегор»"
+description = "Лёгкий штурмовой костюм с защитными накладками и фильтрующей маской. Гасит 25% урона и 20% радиации. Надевается в слот «Броня»."
+icon = ExtResource("2_icon")
+grid_size = Vector2i(3, 3)
+weight = 6.5
+price = 4500
+category = 6
+max_stack = 1
+world_color = Color(0.22, 0.25, 0.3, 1)
+damage_reduction = 0.25
+radiation_protection = 0.2
+suit_model = "res://assets/enemy_egregor.glb"
+arms_model = "res://assets/armor_egregor_arms.glb"

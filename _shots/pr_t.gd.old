@@ -1,0 +1,52 @@
+extends SceneTree
+## Присед -> лечь -> встать.
+var _t := 0.0
+var _player: Node
+var _done := []
+var _keys: Array = []
+
+func _initialize() -> void:
+	var level: Node = (load("res://scenes/levels/level.tscn") as PackedScene).instantiate()
+	root.add_child(level)
+	_player = level.get_node("Player")
+
+func _once(k: String, at: float) -> bool:
+	if _t >= at and not _done.has(k):
+		_done.append(k)
+		return true
+	return false
+
+func _state(tag: String) -> void:
+	print("R ", tag, " stance=", _player.get("_stance"), " crouch=", _player.call("is_crouching"), " cap=", snappedf(((_player.get_node("CollisionShape3D") as CollisionShape3D).shape as CapsuleShape3D).height, 0.01), " y=", snappedf(_player.global_position.y, 0.01))
+
+func _tap() -> void:
+	var ev := InputEventAction.new()
+	ev.action = "prone"
+	ev.pressed = true
+	Input.parse_input_event(ev)
+
+func _process(delta: float) -> bool:
+	_t += delta
+	if _t > 1.0:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if _once("c", 1.5):
+		Input.action_press("crouch")
+		Input.action_press("lean_right")
+	if _once("s1", 2.5):
+		_state("crouch+lean")
+		_tap()
+	if _once("rel1", 2.8):
+		var ev := InputEventAction.new()
+		ev.action = "prone"
+		ev.pressed = false
+		Input.parse_input_event(ev)
+	if _once("s2", 4.5):
+		_state("prone_from_crouch")
+		print("R lean_prone=", _player.call("get_lean"))
+		Input.action_release("crouch")
+		Input.action_release("lean_right")
+		_tap()
+	if _once("s3", 6.5):
+		_state("stood_up")
+		quit()
+	return false

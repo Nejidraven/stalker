@@ -11,6 +11,7 @@ display_name = "Бинт"
 description = "Стерильный бинт. Помогает при небольших ранениях."
 icon = ExtResource("2_icon")
 weight = 0.1
+price = 60
 category = 0
 max_stack = 5
 heal_amount = 15.0

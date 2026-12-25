@@ -1,7 +1,8 @@
 extends CanvasLayer
 ## Экран инвентаря (клавиша Tab).
-## Стиль вдохновлён S.T.A.L.K.E.R. 2: тёмные приглушённые панели, тонкие рамки, янтарный акцент,
-## общий рюкзак-сетка, слева снаряжение (броня по центру, оружие по бокам), шкала веса.
+## Потёртые оливково-тёмные панели и янтарный акцент (общий стиль: ui_style.gd),
+## рюкзак-сетка, где предметы занимают разное число клеток, слева снаряжение, артефакты
+## и характеристики, шкала веса, автосортировка.
 ## Управление: клик выбирает предмет, перетаскивание перемещает его по ячейкам и в слоты
 ## снаряжения (оружие в слоте сразу берётся в руки), за пределы окна или клавиша G выбрасывают,
 ## Shift+клик быстро отправляет предмет в подходящий слот (или обратно в рюкзак).
@@ -9,34 +10,47 @@ extends CanvasLayer
 
 const PICKUP_SCENE: PackedScene = preload("res://scenes/items/item_pickup.tscn")
 
-const COL_DIM := Color(0.02, 0.025, 0.025, 0.86)
-const COL_PANEL := Color(0.085, 0.092, 0.092, 0.97)
-const COL_PANEL_INNER := Color(0.065, 0.07, 0.07, 1.0)
-const COL_CELL := Color(0.125, 0.135, 0.135, 1.0)
-const COL_CELL_HOVER := Color(0.19, 0.2, 0.19, 1.0)
-const COL_LINE := Color(0.36, 0.37, 0.35, 1.0)
-const COL_LINE_SOFT := Color(0.2, 0.21, 0.2, 1.0)
-const COL_TEXT := Color(0.82, 0.82, 0.78, 1.0)
-const COL_MUTED := Color(0.52, 0.53, 0.5, 1.0)
-const COL_ACCENT := Color(0.88, 0.63, 0.18, 1.0)
-const COL_OK := Color(0.45, 0.7, 0.3, 1.0)
-const COL_WARN := Color(0.88, 0.63, 0.18, 1.0)
-const COL_BAD := Color(0.78, 0.22, 0.16, 1.0)
+const S := preload("res://scripts/ui/ui_style.gd")
 
-const COLUMNS := 7
-const CELL_SIZE := 68
+const COL_DIM := Color(0.022, 0.024, 0.016, 0.88)
+const COL_TEXT := S.BONE
+const COL_MUTED := S.MUTED
+const COL_ACCENT := S.AMBER
+const COL_OK := S.GOOD
+const COL_WARN := S.AMBER
+const COL_BAD := S.BLOOD
+const COL_LINE_SOFT := Color(S.LINE, 0.45)
+## Ширина рамки у текстур интерфейса
+const BOX_MARGIN := {"panel": 30, "section": 16, "cell": 12, "cell_empty": 12, "cell_hover": 12,
+	"cell_sel": 12, "button": 10, "button_hover": 10, "button_down": 10, "button_off": 10}
+
+const Grid := preload("res://scripts/ui/inventory_grid.gd")
+
+const CELL := 50
 const DRAG_TYPE := "inventory_slot"
 
 ## Названия слотов снаряжения: клавиша быстрого выбора оружия в скобках
 const EQUIP_TITLES := {
-	&"primary": "ОСНОВНОЕ\nОРУЖИЕ\n[2]",
-	&"pistol": "ПИСТОЛЕТ\n[1]",
-	&"melee": "НОЖ\n[3]",
+	&"primary": "ОСНОВНОЕ ОРУЖИЕ [2]",
+	&"pistol": "ПИСТОЛЕТ [1]",
+	&"melee": "НОЖ [3]",
+	&"armor": "БРОНЯ",
+	&"artifact1": "",
+	&"artifact2": "",
+	&"artifact3": "",
 }
 const EQUIP_KEYS := {&"primary": "[2]", &"pistol": "[1]", &"melee": "[3]"}
 
-## Слоты оружия и брони одного размера
-const EQUIP_SLOT_SIZE := Vector2(88, 196)
+## Характеристики: ключ, название
+const STATS: Array = [
+	["health", "Здоровье"],
+	["radiation_dose", "Лучевая болезнь"],
+	["damage", "Защита от урона"],
+	["radiation", "Защита от радиации"],
+	["radiation_heal", "Вывод радиации"],
+	["health_regen", "Восстановление здоровья"],
+	["stamina_regen", "Восстановление выносливости"],
+]
 
 const ITEMS_DIR := "res://resources/items"
 
@@ -45,7 +59,10 @@ var _player: Node
 var _open: bool = false
 var _selected: int = -1                  # выбранная ячейка рюкзака
 var _selected_eq: StringName = &""       # или выбранный слот снаряжения
-var _equip_row: HBoxContainer
+var _equip_box: VBoxContainer
+var _art_row: HBoxContainer
+var _stat_values: Dictionary = {}
+var _crops: Dictionary = {}             # обрезанные по содержимому иконки
 
 var _console_on: bool = false            # консоль разработчика (клавиша ё)
 var _title_label: Label
@@ -53,7 +70,7 @@ var _details_panel: Control
 var _console_panel: Control
 
 var _root: Control
-var _grid: GridContainer
+var _grid: Grid
 var _weight_bar: ProgressBar
 var _weight_fill: StyleBoxFlat
 var _weight_label: Label
@@ -108,8 +125,13 @@ func _set_open(value: bool) -> void:
 		return
 	_open = value
 	visible = value
+	var hud := get_tree().current_scene.get_node_or_null("HUD") as CanvasLayer
+	if hud != null:
+		hud.visible = not value
 	get_tree().paused = value
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if value else Input.MOUSE_MODE_CAPTURED
+	# Shift+клик по предметам: отпускание Shift в паузе/в меню могло не дойти до игры, и бег оставался зажатым
+	Input.action_release("sprint")
 	if not value:
 		_console_on = false
 		_apply_console()
@@ -148,6 +170,7 @@ func _build_ui() -> void:
 	_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	# Всё, что отпущено мимо окна инвентаря, выбрасывается на землю
 	_root.set_drag_forwarding(Callable(), _outside_can_drop, _outside_drop)
+	_root.theme = _make_theme()
 	add_child(_root)
 
 	var dim := ColorRect.new()
@@ -162,19 +185,19 @@ func _build_ui() -> void:
 	_root.add_child(center)
 
 	var main := PanelContainer.new()
-	main.custom_minimum_size = Vector2(1200, 640)
+	main.custom_minimum_size = Vector2(1240, 696)
 	# STOP нужен, чтобы отпускание предмета над окном (мимо ячеек) не считалось «за окном»
 	main.mouse_filter = Control.MOUSE_FILTER_STOP
-	main.add_theme_stylebox_override("panel", _box(COL_PANEL, COL_LINE, 1))
+	main.add_theme_stylebox_override("panel", _box("panel"))
 	center.add_child(main)
 
 	var margin := MarginContainer.new()
 	for side in ["left", "top", "right", "bottom"]:
-		margin.add_theme_constant_override("margin_" + side, 16)
+		margin.add_theme_constant_override("margin_" + side, 14)
 	main.add_child(margin)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 12)
+	vbox.add_theme_constant_override("separation", 8)
 	margin.add_child(vbox)
 
 	vbox.add_child(_build_header())
@@ -211,67 +234,97 @@ func _build_header() -> Control:
 
 func _build_equipment_panel() -> Control:
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(300, 0)
-	panel.add_theme_stylebox_override("panel", _box(COL_PANEL_INNER, COL_LINE_SOFT, 1, 10))
+	panel.custom_minimum_size = Vector2(330, 0)
+	panel.add_theme_stylebox_override("panel", _box("section", 12))
 
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 8)
+	v.add_theme_constant_override("separation", 6)
 	panel.add_child(v)
-	v.add_child(_label("СНАРЯЖЕНИЕ", 14, COL_MUTED))
+	v.add_child(_section("СНАРЯЖЕНИЕ"))
 
-	# Броня стоит вертикально по центру, слоты оружия по бокам от неё.
-	# Содержимое слотов перестраивается в _refresh_equipment().
-	_equip_row = HBoxContainer.new()
-	_equip_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	_equip_row.add_theme_constant_override("separation", 6)
-	v.add_child(_equip_row)
+	# Содержимое слотов перестраивается в _refresh_equipment()
+	_equip_box = VBoxContainer.new()
+	_equip_box.add_theme_constant_override("separation", 6)
+	v.add_child(_equip_box)
 
-	v.add_child(_label("АРТЕФАКТЫ", 14, COL_MUTED))
-	var arts := HBoxContainer.new()
-	arts.alignment = BoxContainer.ALIGNMENT_CENTER
-	arts.add_theme_constant_override("separation", 6)
-	for _i in range(3):
-		arts.add_child(_slot_frame("", Vector2(84, 64)))
-	v.add_child(arts)
+	v.add_child(_section("АРТЕФАКТЫ"))
+	_art_row = HBoxContainer.new()
+	_art_row.add_theme_constant_override("separation", 6)
+	v.add_child(_art_row)
+
+	v.add_child(_section("ХАРАКТЕРИСТИКИ"))
+	var table := GridContainer.new()
+	table.columns = 2
+	table.add_theme_constant_override("h_separation", 8)
+	table.add_theme_constant_override("v_separation", 0)
+	v.add_child(table)
+	for stat: Array in STATS:
+		var title := _label(stat[1], 13, COL_MUTED)
+		title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		table.add_child(title)
+		var value := RichTextLabel.new()
+		value.bbcode_enabled = true
+		value.fit_content = true
+		value.autowrap_mode = TextServer.AUTOWRAP_OFF
+		value.scroll_active = false
+		value.custom_minimum_size = Vector2(110, 0)
+		value.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		value.add_theme_font_override("normal_font", S.head(500, 1))
+		value.add_theme_font_size_override("normal_font_size", 13)
+		value.add_theme_color_override("default_color", COL_TEXT)
+		table.add_child(value)
+		_stat_values[stat[0]] = value
 	return panel
 
 
 func _build_backpack_panel() -> Control:
 	var panel := PanelContainer.new()
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	panel.add_theme_stylebox_override("panel", _box(COL_PANEL_INNER, COL_LINE_SOFT, 1, 10))
+	panel.add_theme_stylebox_override("panel", _box("section", 12))
 
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 8)
+	v.add_theme_constant_override("separation", 6)
 	panel.add_child(v)
-	v.add_child(_label("РЮКЗАК", 14, COL_MUTED))
+	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 8)
+	v.add_child(top)
+	var title := _section("РЮКЗАК")
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(title)
+	var sort := _make_button("Сортировать")
+	sort.custom_minimum_size = Vector2(130, 28)
+	sort.pressed.connect(_on_sort_pressed)
+	top.add_child(sort)
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	v.add_child(scroll)
 
-	_grid = GridContainer.new()
-	_grid.columns = COLUMNS
-	_grid.add_theme_constant_override("h_separation", 6)
-	_grid.add_theme_constant_override("v_separation", 6)
-	scroll.add_child(_grid)
+	var holder := CenterContainer.new()
+	holder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(holder)
+	_grid = Grid.new()
+	_grid.columns = Inventory.GRID_W
+	_grid.cell = CELL
+	_grid.set_drag_forwarding(Callable(), _grid_can_drop, _grid_drop)
+	holder.add_child(_grid)
 	return panel
 
 
 func _build_details_panel() -> Control:
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(270, 0)
-	panel.add_theme_stylebox_override("panel", _box(COL_PANEL_INNER, COL_LINE_SOFT, 1, 10))
+	panel.add_theme_stylebox_override("panel", _box("section", 12))
 
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 10)
 	panel.add_child(v)
-	v.add_child(_label("ПРЕДМЕТ", 14, COL_MUTED))
+	v.add_child(_section("ПРЕДМЕТ"))
 
 	var icon_frame := PanelContainer.new()
 	icon_frame.custom_minimum_size = Vector2(0, 140)
-	icon_frame.add_theme_stylebox_override("panel", _box(COL_CELL, COL_LINE_SOFT, 1, 8))
+	icon_frame.add_theme_stylebox_override("panel", _box("cell", 8))
 	v.add_child(icon_frame)
 	_detail_icon = TextureRect.new()
 	_detail_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -310,12 +363,12 @@ func _build_details_panel() -> Control:
 func _build_console_panel() -> Control:
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(270, 0)
-	panel.add_theme_stylebox_override("panel", _box(COL_PANEL_INNER, COL_ACCENT, 1, 10))
+	panel.add_theme_stylebox_override("panel", _box("section", 12))
 
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 8)
 	panel.add_child(v)
-	v.add_child(_label("КОНСОЛЬ · ВСЕ ПРЕДМЕТЫ", 14, COL_ACCENT))
+	v.add_child(_section("КОНСОЛЬ · ВСЕ ПРЕДМЕТЫ"))
 	var hint := _label("Перетащите предмет в рюкзак или слот. Двойной клик: стопка в рюкзак.", 12, COL_MUTED)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(hint)
@@ -358,17 +411,18 @@ func _make_catalog_row(item: Item) -> Control:
 	btn.custom_minimum_size = Vector2(0, 54)
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	btn.icon = item.icon
+	btn.icon = _icon(item)
 	btn.expand_icon = true
 	btn.add_theme_constant_override("icon_max_width", 44)
-	btn.add_theme_font_size_override("font_size", 14)
+	btn.add_theme_font_override("font", S.body())
+	btn.add_theme_font_size_override("font_size", 16)
 	btn.add_theme_color_override("font_color", COL_TEXT)
 	btn.text = " " + item.display_name
 	btn.clip_text = true
 	btn.tooltip_text = "%s\n%s\n%.2f кг" % [item.display_name, item.category_name(), item.weight]
-	btn.add_theme_stylebox_override("normal", _box(COL_CELL, COL_LINE_SOFT, 1, 5))
-	btn.add_theme_stylebox_override("hover", _box(COL_CELL_HOVER, COL_ACCENT, 1, 5))
-	btn.add_theme_stylebox_override("pressed", _box(COL_CELL_HOVER, COL_ACCENT, 2, 5))
+	btn.add_theme_stylebox_override("normal", _box("cell", 5))
+	btn.add_theme_stylebox_override("hover", _box("cell_hover", 5))
+	btn.add_theme_stylebox_override("pressed", _box("cell_sel", 5))
 	btn.set_drag_forwarding(_catalog_drag.bind(item, btn), Callable(), Callable())
 	btn.gui_input.connect(_on_catalog_gui_input.bind(item))
 	return btn
@@ -381,8 +435,9 @@ func _on_catalog_gui_input(event: InputEvent, item: Item) -> void:
 
 
 func _catalog_drag(_at: Vector2, item: Item, source: Control) -> Variant:
-	_start_drag_preview(item, source)
-	return {"type": DRAG_TYPE, "from": "catalog", "item": item}
+	var grab := (item.grid_size - Vector2i.ONE) / 2
+	_start_drag_preview(item, source, Vector2(grab * CELL) + Vector2(CELL, CELL) * 0.5)
+	return {"type": DRAG_TYPE, "from": "catalog", "item": item, "grab": grab}
 
 
 func _build_footer() -> Control:
@@ -394,9 +449,10 @@ func _build_footer() -> Control:
 	_weight_bar.custom_minimum_size = Vector2(380, 16)
 	_weight_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_weight_bar.show_percentage = false
-	_weight_bar.add_theme_stylebox_override("background", _box(COL_CELL, COL_LINE_SOFT, 1))
-	_weight_fill = _box(COL_OK, COL_OK, 0)
+	_weight_bar.add_theme_stylebox_override("background", S.flat(Color(0.03, 0.03, 0.022), COL_LINE_SOFT, 1))
+	_weight_fill = S.flat(COL_OK)
 	_weight_bar.add_theme_stylebox_override("fill", _weight_fill)
+	_weight_bar.draw.connect(_draw_weight_ticks)
 	row.add_child(_weight_bar)
 
 	_weight_label = _label("0.0 / 50.0 кг", 16, COL_TEXT)
@@ -405,7 +461,7 @@ func _build_footer() -> Control:
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(spacer)
-	var hint := _label("Перетащить: переместить · G: выбросить · Shift+клик: в слот и обратно", 13, COL_MUTED)
+	var hint := _label("Перетащить: переместить · G: выбросить · Shift+клик: в слот и обратно · двойной клик: использовать", 13, COL_MUTED)
 	row.add_child(hint)
 	return row
 
@@ -420,30 +476,42 @@ func _refresh() -> void:
 	if _selected_eq != &"" and _inventory.get_equipped(_selected_eq) == null:
 		_selected_eq = &""
 
+	_grid.rows = _inventory.grid_h
+	_grid.custom_minimum_size = Vector2(Inventory.GRID_W, _inventory.grid_h) * CELL + Vector2.ONE
 	for child in _grid.get_children():
 		_grid.remove_child(child)
 		child.queue_free()
 	for i in range(_inventory.slots.size()):
-		_grid.add_child(_make_cell(i))
+		if not _inventory.is_slot_empty(i):
+			_grid.add_child(_make_item(i))
+	_grid.queue_redraw()
 
 	_refresh_equipment()
 	_refresh_details()
+	_refresh_stats()
 	_refresh_weight()
 
 
-## Перестраивает слоты снаряжения: слева основное оружие, по центру броня, справа пистолет.
+## Перестраивает слоты: основное оружие сверху, под ним броня, пистолет и нож, затем артефакты.
 func _refresh_equipment() -> void:
-	for child in _equip_row.get_children():
-		_equip_row.remove_child(child)
-		child.queue_free()
+	for box: Control in [_equip_box, _art_row]:
+		for child in box.get_children():
+			box.remove_child(child)
+			child.queue_free()
 
-	var primary := _make_equip_slot(Inventory.SLOT_PRIMARY, EQUIP_SLOT_SIZE)
-	var armor := _slot_frame("БРОНЯ", EQUIP_SLOT_SIZE)
-	var pistol := _make_equip_slot(Inventory.SLOT_PISTOL, EQUIP_SLOT_SIZE)
-	var melee := _make_equip_slot(Inventory.SLOT_MELEE, EQUIP_SLOT_SIZE)
-	for control: Control in [primary, armor, pistol, melee]:
-		control.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		_equip_row.add_child(control)
+	_equip_box.add_child(_make_equip_slot(Inventory.SLOT_PRIMARY, Vector2(306, 82)))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	_equip_box.add_child(row)
+	row.add_child(_make_equip_slot(Inventory.SLOT_ARMOR, Vector2(134, 134)))
+	var side := VBoxContainer.new()
+	side.add_theme_constant_override("separation", 6)
+	side.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(side)
+	side.add_child(_make_equip_slot(Inventory.SLOT_PISTOL, Vector2(166, 64)))
+	side.add_child(_make_equip_slot(Inventory.SLOT_MELEE, Vector2(166, 64)))
+	for slot_name in Inventory.ARTIFACT_SLOTS:
+		_art_row.add_child(_make_equip_slot(slot_name, Vector2(98, 56)))
 
 
 ## Слот снаряжения: пустая рамка (принимает подходящий предмет) или кнопка с предметом.
@@ -455,7 +523,7 @@ func _make_equip_slot(slot_name: StringName, min_size: Vector2) -> Control:
 	if item == null:
 		var frame := PanelContainer.new()
 		frame.custom_minimum_size = min_size
-		frame.add_theme_stylebox_override("panel", _box(COL_CELL, COL_LINE_SOFT, 1))
+		frame.add_theme_stylebox_override("panel", _box("cell_empty"))
 		var title := _label(EQUIP_TITLES[slot_name], 11, COL_MUTED)
 		title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -464,63 +532,64 @@ func _make_equip_slot(slot_name: StringName, min_size: Vector2) -> Control:
 		frame.set_drag_forwarding(Callable(), can_drop, drop)
 		return frame
 
-	var selected := slot_name == _selected_eq
-	var btn := Button.new()
-	btn.custom_minimum_size = min_size
-	btn.focus_mode = Control.FOCUS_NONE
-	btn.icon = item.icon
-	btn.expand_icon = true
-	btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var btn := _item_button(item, slot_name == _selected_eq, min_size)
 	btn.tooltip_text = "%s\n%.2f кг" % [item.display_name, item.weight]
-	btn.add_theme_stylebox_override("normal", _box(COL_CELL, COL_ACCENT if selected else COL_LINE, 2 if selected else 1, 5))
-	btn.add_theme_stylebox_override("hover", _box(COL_CELL_HOVER, COL_ACCENT, 1, 5))
-	btn.add_theme_stylebox_override("pressed", _box(COL_CELL_HOVER, COL_ACCENT, 2, 5))
 	btn.pressed.connect(_on_equip_pressed.bind(slot_name))
+	btn.gui_input.connect(_on_equip_gui_input.bind(slot_name))
 	btn.set_meta("equip_slot", slot_name)
 	btn.set_drag_forwarding(_equip_drag.bind(slot_name, btn), can_drop, drop)
 
-	var key_label := _label(EQUIP_KEYS[slot_name], 12, COL_ACCENT)
-	key_label.position = Vector2(6, 2)
-	key_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	btn.add_child(key_label)
+	if EQUIP_KEYS.has(slot_name):
+		var key_label := _label(EQUIP_KEYS[slot_name], 12, COL_ACCENT)
+		key_label.position = Vector2(6, 2)
+		key_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		btn.add_child(key_label)
 	return btn
 
 
-func _make_cell(index: int) -> Control:
-	if _inventory.is_slot_empty(index):
-		var empty := Panel.new()
-		empty.custom_minimum_size = Vector2(CELL_SIZE, CELL_SIZE)
-		empty.add_theme_stylebox_override("panel", _box(COL_PANEL_INNER, COL_LINE_SOFT, 1))
-		# В пустую ячейку можно положить перетаскиваемый предмет
-		empty.set_drag_forwarding(Callable(), _cell_can_drop.bind(index), _cell_drop.bind(index))
-		empty.set_meta("bag_index", index)
-		return empty
+func _item_button(item: Item, selected: bool, min_size: Vector2) -> Button:
+	var btn := Button.new()
+	btn.custom_minimum_size = min_size
+	btn.size = min_size
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.add_theme_stylebox_override("normal", _box("cell_sel" if selected else "cell", 5))
+	btn.add_theme_stylebox_override("hover", _box("cell_hover", 5))
+	btn.add_theme_stylebox_override("pressed", _box("cell_sel", 5))
+	# картинка отдельным узлом: так она всегда по центру своих клеток, в любой пропорции
+	var picture := TextureRect.new()
+	picture.texture = _icon(item)
+	picture.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	picture.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	picture.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	picture.offset_left = 5.0
+	picture.offset_top = 5.0
+	picture.offset_right = -5.0
+	picture.offset_bottom = -5.0
+	btn.add_child(picture)
+	return btn
 
+
+## Предмет в сетке рюкзака: занимает столько клеток, сколько указано в grid_size.
+func _make_item(index: int) -> Control:
 	var slot: Dictionary = _inventory.slots[index]
 	var item: Item = slot["item"]
 	var count: int = slot["count"]
-	var selected := index == _selected
 
-	var btn := Button.new()
-	btn.custom_minimum_size = Vector2(CELL_SIZE, CELL_SIZE)
-	btn.focus_mode = Control.FOCUS_NONE
-	btn.icon = item.icon
-	btn.expand_icon = true
-	btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var btn := _item_button(item, index == _selected, Vector2(item.grid_size * CELL) - Vector2.ONE)
+	btn.position = Vector2((slot["pos"] as Vector2i) * CELL) + Vector2.ONE
 	btn.tooltip_text = "%s\n%.2f кг" % [item.display_name, item.weight * count]
-	btn.add_theme_stylebox_override("normal", _box(COL_CELL, COL_ACCENT if selected else COL_LINE, 2 if selected else 1, 5))
-	btn.add_theme_stylebox_override("hover", _box(COL_CELL_HOVER, COL_ACCENT, 1, 5))
-	btn.add_theme_stylebox_override("pressed", _box(COL_CELL_HOVER, COL_ACCENT, 2, 5))
 	btn.pressed.connect(_on_cell_pressed.bind(index))
-	# Ячейку с предметом можно тащить, а на неё можно бросить другой предмет (слияние или обмен)
-	btn.set_drag_forwarding(_cell_drag.bind(index, btn), _cell_can_drop.bind(index), _cell_drop.bind(index))
+	btn.gui_input.connect(_on_item_gui_input.bind(index))
+	# Предмет можно тащить, а на него можно бросить другой (слияние или обмен)
+	btn.set_drag_forwarding(_cell_drag.bind(index, btn), _item_can_drop.bind(btn), _item_drop.bind(btn))
 	btn.set_meta("bag_index", index)
 
 	if count > 1:
 		var count_label := _label("%d" % count, 14, COL_TEXT)
 		count_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		count_label.offset_right = -5
-		count_label.offset_bottom = -2
+		count_label.offset_right = -4
+		count_label.offset_bottom = -1
 		count_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		count_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 		count_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -528,6 +597,61 @@ func _make_cell(index: int) -> Control:
 		count_label.add_theme_constant_override("outline_size", 4)
 		btn.add_child(count_label)
 	return btn
+
+
+## Иконка без прозрачных полей, чтобы большой предмет занимал свои клетки.
+func _icon(item: Item) -> Texture2D:
+	if item.icon == null:
+		return null
+	if not _crops.has(item.id):
+		var img := item.icon.get_image()
+		if img.is_compressed():
+			img.decompress()
+		var crop := AtlasTexture.new()
+		crop.atlas = item.icon
+		crop.region = Rect2(img.get_used_rect())
+		_crops[item.id] = crop
+	return _crops[item.id]
+
+
+## Характеристики персонажа; если выбран предмет в рюкзаке, показывает, что изменится.
+func _refresh_stats() -> void:
+	var now := _inventory.get_modifiers()
+	var next := now
+	var health: float = _player.get("health")
+	var max_health: float = _player.get("max_health")
+	var dose: float = _player.get("radiation")
+	var next_health := health
+	var next_dose := dose
+	var item: Item = null
+	if _selected >= 0 and not _inventory.is_slot_empty(_selected):
+		item = _inventory.slots[_selected]["item"]
+	if item is Armor or item is Artifact:
+		next = _inventory.get_modifiers({_inventory.target_slot_for(item): item})
+	elif item != null:
+		next_health = minf(health + item.heal_amount, max_health)
+		next_dose = maxf(dose - item.radiation_reduce, 0.0)
+
+	_set_stat("health", health, next_health, "%d" % roundi(health), "%d" % roundi(next_health), true, " / %d" % roundi(max_health))
+	_set_stat("radiation_dose", dose, next_dose, "%d" % roundi(dose), "%d" % roundi(next_dose), false)
+	for key: String in ["damage", "radiation"]:
+		_set_stat(key, now[key], next[key], "%d %%" % roundi(now[key] * 100.0), "%d %%" % roundi(next[key] * 100.0), true)
+	var base_regen: float = _player.get("regen_rate")
+	_set_stat("radiation_heal", now["radiation_heal"], next["radiation_heal"],
+		"%.1f /с" % now["radiation_heal"], "%.1f /с" % next["radiation_heal"], true)
+	_set_stat("health_regen", now["health_regen"], next["health_regen"],
+		"%.1f /с" % now["health_regen"], "%.1f /с" % next["health_regen"], true)
+	_set_stat("stamina_regen", now["stamina_regen"], next["stamina_regen"],
+		"%.1f /с" % (base_regen + float(now["stamina_regen"])), "%.1f /с" % (base_regen + float(next["stamina_regen"])), true)
+
+
+func _set_stat(key: String, value: float, next: float, text: String, next_text: String, more_is_good: bool, tail: String = "") -> void:
+	var label: RichTextLabel = _stat_values[key]
+	var out := text
+	if not is_equal_approx(value, next):
+		var good := (next > value) == more_is_good
+		out += "  → [color=#%s]%s[/color]" % [(S.GOOD if good else S.BAD).to_html(false), next_text]
+	label.text = "[right]%s%s[/right]" % [out, tail]
 
 
 func _refresh_details() -> void:
@@ -549,7 +673,7 @@ func _refresh_details() -> void:
 		_use_button.disabled = true
 		_drop_button.disabled = true
 		return
-	_detail_icon.texture = item.icon
+	_detail_icon.texture = _icon(item)
 	_detail_name.text = item.display_name
 	var meta := "%s  ·  %.2f кг" % [item.category_name(), item.weight]
 	if count > 1:
@@ -558,8 +682,10 @@ func _refresh_details() -> void:
 	_detail_desc.text = item.description
 	if equipped:
 		_use_button.text = "Снять"
-	elif item is Weapon:
+	elif item is Weapon or item is Artifact:
 		_use_button.text = "В слот"
+	elif item is Armor:
+		_use_button.text = "Надеть"
 	else:
 		_use_button.text = "Использовать"
 	_use_button.disabled = not (equipped or item.is_usable())
@@ -579,7 +705,6 @@ func _refresh_weight() -> void:
 	elif ratio >= 0.6:
 		color = COL_WARN
 	_weight_fill.bg_color = color
-	_weight_fill.border_color = color
 
 
 # --- Действия -------------------------------------------------------------
@@ -602,6 +727,27 @@ func _on_equip_pressed(slot_name: StringName) -> void:
 	_selected_eq = slot_name
 	_selected = -1
 	_refresh()
+
+
+func _on_sort_pressed() -> void:
+	_selected = -1
+	_inventory.sort_items()
+	_refresh()
+
+
+## Двойной клик по предмету: использовать или надеть
+func _on_item_gui_input(event: InputEvent, index: int) -> void:
+	var click := event as InputEventMouseButton
+	if click != null and click.pressed and click.double_click and click.button_index == MOUSE_BUTTON_LEFT:
+		if _inventory.use_slot(index, _player):
+			_selected = -1
+			_refresh.call_deferred()
+
+
+func _on_equip_gui_input(event: InputEvent, slot_name: StringName) -> void:
+	var click := event as InputEventMouseButton
+	if click != null and click.pressed and click.double_click and click.button_index == MOUSE_BUTTON_LEFT:
+		_inventory.unequip_to_backpack(slot_name)
 
 
 func _on_use_pressed() -> void:
@@ -697,14 +843,15 @@ func _drag_item(data: Dictionary) -> Item:
 	return _inventory.slots[index]["item"]
 
 
-## Иконка под курсором во время перетаскивания.
-func _start_drag_preview(item: Item, source: Control) -> void:
+## Предмет под курсором во время перетаскивания, в настоящем размере.
+## grab: где курсор находится относительно левого верхнего угла предмета.
+func _start_drag_preview(item: Item, source: Control, grab: Vector2) -> void:
 	var preview := TextureRect.new()
-	preview.texture = item.icon
+	preview.texture = _icon(item)
 	preview.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	preview.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	preview.size = Vector2(CELL_SIZE - 8, CELL_SIZE - 8)
-	preview.position = -preview.size * 0.5   # иконка центрируется на курсоре
+	preview.size = Vector2(item.grid_size * CELL)
+	preview.position = -grab
 	preview.modulate = Color(1, 1, 1, 0.85)
 	preview.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var holder := Control.new()
@@ -712,53 +859,71 @@ func _start_drag_preview(item: Item, source: Control) -> void:
 	source.set_drag_preview(holder)
 
 
-func _cell_drag(_at: Vector2, index: int, source: Control) -> Variant:
+func _cell_drag(at: Vector2, index: int, source: Control) -> Variant:
 	if _inventory.is_slot_empty(index):
 		return null
-	_start_drag_preview(_inventory.slots[index]["item"], source)
-	return {"type": DRAG_TYPE, "from": "bag", "index": index}
+	var item: Item = _inventory.slots[index]["item"]
+	var grab := Vector2i(at / float(CELL)).clamp(Vector2i.ZERO, item.grid_size - Vector2i.ONE)
+	_start_drag_preview(item, source, at)
+	return {"type": DRAG_TYPE, "from": "bag", "index": index, "grab": grab}
 
 
 func _equip_drag(_at: Vector2, slot_name: StringName, source: Control) -> Variant:
 	var item := _inventory.get_equipped(slot_name)
 	if item == null:
 		return null
-	_start_drag_preview(item, source)
-	return {"type": DRAG_TYPE, "from": "equip", "slot": slot_name}
+	var grab := (item.grid_size - Vector2i.ONE) / 2
+	_start_drag_preview(item, source, Vector2(grab * CELL) + Vector2(CELL, CELL) * 0.5)
+	return {"type": DRAG_TYPE, "from": "equip", "slot": slot_name, "grab": grab}
 
 
-func _cell_can_drop(_at: Vector2, data: Variant, index: int) -> bool:
+## Клетка, в которую встанет левый верхний угол перетаскиваемого предмета.
+func _drop_cell(at: Vector2, data: Dictionary) -> Vector2i:
+	return Vector2i((at / float(CELL)).floor()) - (data.get("grab", Vector2i.ZERO) as Vector2i)
+
+
+func _grid_can_drop(at: Vector2, data: Variant) -> bool:
 	if not _is_slot_drag(data):
 		return false
-	if data["from"] == "catalog":
-		return true
+	var item := _drag_item(data)
+	var pos := _drop_cell(at, data)
+	var ok := false
 	if data["from"] == "bag":
-		return int(data["index"]) != index
-	# Из слота снаряжения: в пустую ячейку, либо в ячейку с предметом того же типа (обмен)
-	if _inventory.is_slot_empty(index):
-		return true
-	var target: Item = _inventory.slots[index]["item"]
-	return Inventory.equipment_slot_for(target) == data["slot"]
+		ok = _inventory.move_to(int(data["index"]), pos, false)
+	else:
+		ok = _inventory.fits(item, pos)
+	_grid.mark(Rect2i(pos, item.grid_size), ok)
+	return ok
 
 
-func _cell_drop(_at: Vector2, data: Variant, index: int) -> void:
-	_selected = index   # выделение переходит вместе с предметом
+func _grid_drop(at: Vector2, data: Variant) -> void:
+	var pos := _drop_cell(at, data)
 	_selected_eq = &""
 	if data["from"] == "catalog":
-		_inventory.dev_spawn_into_slot(index, data["item"] as Item)
+		_selected = -1
+		_inventory.dev_spawn_at(pos, data["item"] as Item)
 	elif data["from"] == "bag":
-		_inventory.move_slot(int(data["index"]), index)
-	elif _inventory.is_slot_empty(index):
-		_inventory.unequip_to_backpack(data["slot"] as StringName, index)
+		_selected = int(data["index"])
+		_inventory.move_to(_selected, pos)
 	else:
-		_inventory.equip_from_backpack(index, data["slot"] as StringName)
+		_selected = -1
+		_inventory.unequip_to_backpack(data["slot"] as StringName, pos)
+
+
+## Бросок на предмет считается броском в клетку под курсором
+func _item_can_drop(at: Vector2, data: Variant, source: Control) -> bool:
+	return _grid_can_drop(source.position + at, data)
+
+
+func _item_drop(at: Vector2, data: Variant, source: Control) -> void:
+	_grid_drop(source.position + at, data)
 
 
 ## В слот снаряжения принимается только подходящий предмет из рюкзака.
 func _equip_can_drop(_at: Vector2, data: Variant, slot_name: StringName) -> bool:
 	if not _is_slot_drag(data) or data["from"] == "equip":
 		return false
-	return Inventory.equipment_slot_for(_drag_item(data)) == slot_name
+	return Inventory.slot_accepts(slot_name, _drag_item(data))
 
 
 func _equip_drop(_at: Vector2, data: Variant, slot_name: StringName) -> void:
@@ -784,22 +949,37 @@ func _outside_drop(_at: Vector2, data: Variant) -> void:
 
 # --- Помощники оформления ---------------------------------------------------
 
-func _box(bg: Color, border: Color, border_width: int = 0, margin: float = 0.0) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(border_width)
-	if margin > 0.0:
-		sb.set_content_margin_all(margin)
-	return sb
+func _box(kind: String, pad: float = 0.0) -> StyleBoxTexture:
+	return S.box(kind, int(BOX_MARGIN[kind]), pad, pad, kind == "panel" or kind == "section")
 
 
+## Заглавные надписи и крупный текст набраны Oswald, обычный текст — PT Sans Narrow.
 func _label(text: String, font_size: int, color: Color) -> Label:
 	var l := Label.new()
 	l.text = text
-	l.add_theme_font_size_override("font_size", font_size)
-	l.add_theme_color_override("font_color", color)
+	var caps := text != "" and text == text.to_upper()
+	if caps or font_size >= 20:
+		S.font_to(l, S.head(500, 1), font_size, color)
+	else:
+		S.font_to(l, S.body(), font_size + 2, color)
 	return l
+
+
+## Заголовок раздела с линией до края панели
+func _section(text: String) -> Control:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	var mark := ColorRect.new()
+	mark.color = COL_ACCENT
+	mark.custom_minimum_size = Vector2(3, 14)
+	mark.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(mark)
+	row.add_child(_label(text, 15, COL_TEXT))
+	var rule := _line()
+	rule.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rule.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(rule)
+	return row
 
 
 func _line() -> Control:
@@ -809,11 +989,34 @@ func _line() -> Control:
 	return r
 
 
+## Деления на шкале веса, каждые 10 %
+func _draw_weight_ticks() -> void:
+	for i in range(1, 10):
+		var x := roundf(_weight_bar.size.x * float(i) / 10.0)
+		_weight_bar.draw_line(Vector2(x, 1.0), Vector2(x, _weight_bar.size.y - 1.0), Color(0, 0, 0, 0.75), 2.0)
+
+
+func _make_theme() -> Theme:
+	var t := Theme.new()
+	t.set_stylebox("panel", "TooltipPanel", S.flat(Color(0.06, 0.062, 0.046, 0.97), S.LINE, 1, 8.0))
+	t.set_font("font", "TooltipLabel", S.body())
+	t.set_font_size("font_size", "TooltipLabel", 16)
+	t.set_color("font_color", "TooltipLabel", S.BONE)
+	var track := S.flat(Color(0, 0, 0, 0.45))
+	track.content_margin_left = 4.0
+	track.content_margin_right = 4.0
+	t.set_stylebox("scroll", "VScrollBar", track)
+	t.set_stylebox("grabber", "VScrollBar", S.flat(S.LINE))
+	t.set_stylebox("grabber_highlight", "VScrollBar", S.flat(S.MUTED))
+	t.set_stylebox("grabber_pressed", "VScrollBar", S.flat(S.AMBER))
+	return t
+
+
 func _slot_frame(text: String, min_size: Vector2) -> Control:
 	# Пустая рамка: слоты снаряжения заработают на этапах оружия и артефактов
 	var frame := PanelContainer.new()
 	frame.custom_minimum_size = min_size
-	frame.add_theme_stylebox_override("panel", _box(COL_CELL, COL_LINE_SOFT, 1))
+	frame.add_theme_stylebox_override("panel", _box("cell_empty"))
 	frame.set_meta("slot_frame", true)
 	if text != "":
 		var l := _label(text, 12, COL_MUTED)
@@ -828,12 +1031,13 @@ func _make_button(text: String) -> Button:
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
 	b.custom_minimum_size = Vector2(0, 36)
+	b.add_theme_font_override("font", S.head(500, 1))
 	b.add_theme_font_size_override("font_size", 15)
 	b.add_theme_color_override("font_color", COL_TEXT)
 	b.add_theme_color_override("font_hover_color", COL_ACCENT)
-	b.add_theme_color_override("font_disabled_color", Color(0.35, 0.36, 0.34, 1.0))
-	b.add_theme_stylebox_override("normal", _box(COL_CELL, COL_LINE, 1, 6))
-	b.add_theme_stylebox_override("hover", _box(COL_CELL_HOVER, COL_ACCENT, 1, 6))
-	b.add_theme_stylebox_override("pressed", _box(COL_CELL_HOVER, COL_ACCENT, 2, 6))
-	b.add_theme_stylebox_override("disabled", _box(COL_PANEL_INNER, COL_LINE_SOFT, 1, 6))
+	b.add_theme_color_override("font_disabled_color", Color(0.38, 0.37, 0.30, 1.0))
+	b.add_theme_stylebox_override("normal", _box("button", 6))
+	b.add_theme_stylebox_override("hover", _box("button_hover", 6))
+	b.add_theme_stylebox_override("pressed", _box("button_down", 6))
+	b.add_theme_stylebox_override("disabled", _box("button_off", 6))
 	return b

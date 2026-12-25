@@ -1,0 +1,19 @@
+[gd_resource type="Resource" script_class="Armor" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/items/armor.gd" id="1_armor"]
+[ext_resource type="Texture2D" path="res://assets/icons/armor_stalker_medium.png" id="2_icon"]
+
+[resource]
+script = ExtResource("1_armor")
+id = &"armor_stalker_medium"
+display_name = "Средний бронекостюм «Сталкер»"
+description = "Средний комбинезон с бронепластинами и разгрузкой. Гасит 40% урона и 30% радиации. Надевается в слот «Броня»."
+icon = ExtResource("2_icon")
+weight = 9.5
+category = 6
+max_stack = 1
+world_color = Color(0.22, 0.25, 0.3, 1)
+damage_reduction = 0.4
+radiation_protection = 0.3
+suit_model = "res://assets/enemy_medium.glb"
+arms_model = "res://assets/armor_medium_arms.glb"

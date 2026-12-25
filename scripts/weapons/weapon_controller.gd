@@ -20,6 +20,7 @@ const HIT_SOUND := "res://assets/audio/bullet_hit.wav"
 const CLICK_SOUND := "res://assets/audio/empty_click.wav"
 const RELOAD_SOUND := "res://assets/audio/reload.wav"
 const MAX_HOLES := 40
+const ShotFx := preload("res://scripts/fx/shot_fx.gd")
 
 ## Положение оружия в руках у модели (третье лицо): относительно кости Chest.
 ## Рассчитано в Blender вместе с позами рук (низко / у плеча при прицеливании).
@@ -36,17 +37,10 @@ const TP_HAND := {
 }
 const TP_AIM := {
 	"knife": Transform3D(Basis(Vector3(-0.99027, -0.00000, -0.13917), Vector3(0.05882, 0.90631, -0.41851), Vector3(0.12613, -0.42262, -0.89749)), Vector3(-0.20000, -0.12200, 0.32000)),
-	"rifle": Transform3D(Basis(Vector3(-1.00000, 0.00000, 0.00000), Vector3(0.00000, 1.00000, 0.00000), Vector3(0.00000, 0.00000, -1.00000)), Vector3(-0.09000, 0.35000, 0.30000)),
-	"shotgun": Transform3D(Basis(Vector3(-1.00000, 0.00000, 0.00000), Vector3(0.00000, 1.00000, 0.00000), Vector3(0.00000, 0.00000, -1.00000)), Vector3(-0.09000, 0.35000, 0.30000)),
-	"machine_gun": Transform3D(Basis(Vector3(-1.00000, 0.00000, 0.00000), Vector3(0.00000, 1.00000, 0.00000), Vector3(0.00000, 0.00000, -1.00000)), Vector3(-0.09000, 0.35000, 0.47000)),
-	"pistol": Transform3D(Basis(Vector3(-1.00000, 0.00000, 0.00000), Vector3(0.00000, 1.00000, 0.00000), Vector3(0.00000, 0.00000, -1.00000)), Vector3(-0.09000, 0.33000, 0.52000)),
-}
-## Положение оружия лёжа в координатах кости Chest (третье лицо), из gen_prone.py
-const TP_PRONE := {
-	"rifle": Transform3D(Basis(Vector3(-1.00000, 0.00000, 0.00000), Vector3(0.00000, 0.17365, -0.98481), Vector3(0.00000, -0.98481, -0.17365)), Vector3(-0.08000, 0.78615, 0.03334)),
-	"machine_gun": Transform3D(Basis(Vector3(-1.00000, 0.00000, 0.00000), Vector3(0.00000, 0.17365, -0.98481), Vector3(0.00000, -0.98481, -0.17365)), Vector3(-0.08000, 0.78615, 0.03334)),
-	"pistol": Transform3D(Basis(Vector3(-1.00000, 0.00000, 0.00000), Vector3(0.00000, 0.17365, -0.98481), Vector3(0.00000, -0.98481, -0.17365)), Vector3(-0.08000, 0.66624, 0.02235)),
-	"shotgun": Transform3D(Basis(Vector3(-1.00000, 0.00000, 0.00000), Vector3(0.00000, 0.17365, -0.98481), Vector3(0.00000, -0.98481, -0.17365)), Vector3(-0.08000, 0.78615, 0.03334)),
+	"rifle": Transform3D(Basis(Vector3(-0.44289, -0.02410, 0.89640), Vector3(-0.17659, 0.98225, -0.06086), Vector3(-0.87902, -0.18519, -0.43942)), Vector3(0.13893, 0.29463, 0.34708)),
+	"shotgun": Transform3D(Basis(Vector3(-0.50199, 0.18959, 0.84397), Vector3(-0.16210, 0.93760, -0.30721), Vector3(-0.84955, -0.29093, -0.44008)), Vector3(0.16250, 0.25675, 0.32203)),
+	"machine_gun": Transform3D(Basis(Vector3(-0.45955, -0.00483, 0.88828), Vector3(-0.13260, 0.98900, -0.06324), Vector3(-0.87820, -0.14680, -0.45528)), Vector3(0.14762, 0.31292, 0.35660)),
+	"pistol": Transform3D(Basis(Vector3(-0.98539, 0.00000, 0.17029), Vector3(0.00000, 1.00000, 0.00000), Vector3(-0.17029, 0.00000, -0.98539)), Vector3(-0.08149, 0.46500, 0.43927)),
 }
 
 ## Прицельные приспособления в системе координат модели оружия (x вправо, y вверх, z назад):
@@ -59,7 +53,6 @@ const SIGHTS := {
 	"pistol": [Vector3(0.0, 0.0, 0.013), Vector3(0.0, -0.003, -0.187)],
 }
 
-var _crawl_sway_w := 0.0
 
 enum Mode { SINGLE, AUTO }
 
@@ -89,6 +82,7 @@ var _tp_model: Node3D
 var _muzzle: Node3D
 var _flash_light: OmniLight3D
 var _flash_quad: MeshInstance3D
+var _flash_extra: Node3D
 var _shot_player: AudioStreamPlayer3D
 var _click_player: AudioStreamPlayer3D
 var _reload_player: AudioStreamPlayer3D
@@ -150,7 +144,21 @@ var _draw_t: float = 1.0   # 0 — оружие только достают, 1 �
 # Наклон/поворот ствола в расслабленной позе (градусы): дуло вниз, у автомата ещё и влево
 ## Пистолет на бегу: опущен и уведён вправо (позиция в координатах груди, наклон, поворот в градусах)
 const TP_RUN := {"pistol": [Vector3(-0.20, -0.142, 0.22), 40.0, -25.0]}
+## Бег с длинным оружием (Mixamo Rifle Run): положение модели относительно кости Chest
+const TP_RUN_TF := {
+	"rifle": Transform3D(Basis(Vector3(0.01861, 0.42060, 0.90706), Vector3(0.05947, 0.90514, -0.42093), Vector3(-0.99806, 0.06177, -0.00817)), Vector3(0.08212, 0.20503, 0.33752)),
+	"machine_gun": Transform3D(Basis(Vector3(0.00550, 0.44880, 0.89362), Vector3(0.09793, 0.88909, -0.44713), Vector3(-0.99518, 0.08997, -0.03906)), Vector3(0.09831, 0.21972, 0.33386)),
+	"shotgun": Transform3D(Basis(Vector3(-0.00378, 0.58671, 0.80979), Vector3(-0.04673, 0.80881, -0.58621), Vector3(-0.99890, -0.04006, 0.02436)), Vector3(0.08224, 0.15778, 0.32722)),
+}
 var _tp_run_blend: float = 0.0
+## «Оружие наготове» (ожидание и ходьба без прицела): поза прицеливания, повёрнутая вниз вокруг линии плеч
+const LOW_READY_KINDS := ["rifle", "machine_gun", "shotgun"]
+var aim_tfs: Dictionary = {}     # положения оружия в прицеле и «наготове» (считает player.gd)
+var ready_tfs: Dictionary = {}
+var grips: Dictionary = {}       # кисти относительно оружия: [правая, левая наготове, левая в прицеле]
+var follow: SkeletonModifier3D   # weapon_follow.gd
+var _follow_w: float = 0.0
+var _lr_w: float = 0.0   # 0..1 — включён ли режим «наготове» (выключается при перезарядке, доставании, беге, осмотре...)
 const TP_LOW_PITCH := {"rifle": 11.0, "machine_gun": 11.0, "shotgun": 11.0, "pistol": 12.0, "knife": -25.0}
 const TP_LOW_YAW := {"rifle": 35.0, "machine_gun": 35.0, "shotgun": 35.0, "pistol": 0.0, "knife": -8.0}
 const DRAW_TIME := {"rifle": 0.38, "machine_gun": 0.48, "shotgun": 0.4, "pistol": 0.3, "knife": 0.3}
@@ -166,6 +174,16 @@ const DRAW_PATH := {
 # Доп. наклон ствола вверх при прицеливании (рад), пули при этом всё равно летят в центр
 const ADS_EXTRA_TILT := {"rifle": 0.06, "machine_gun": 0.065, "shotgun": 0.06}
 var _sprint_blend: float = 0.0
+# Осмотр оружия: если долго стоять без дела, оружие неспешно поворачивается перед глазами (только от первого лица)
+const INSPECT_DUR := [5.5, 4.5]   # длительность осмотров (сек): «со стороны» и «проверка затвора/магазина»
+var _idle_t: float = 0.0
+var _next_insp: float = 14.0
+var _insp_p: float = -1.0
+var _insp_kind: int = 0
+var _insp_k: float = 0.0
+var _insp_pos := Vector3.ZERO
+var _insp_rot := Vector3.ZERO
+# Осмотр от третьего лица: оружие висит на кости Chest, поэтому повторяем движение кисти Hand.R относительно груди
 var _sway: Vector2 = Vector2.ZERO
 var _last_rot: Vector2 = Vector2.ZERO
 var _bob_t: float = 0.0
@@ -226,7 +244,7 @@ func _preload_weapon_assets() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED or float(_player.get("health")) <= 0.0:
 		return
 	if event.is_action_pressed("weapon_1"):
 		_select_slot(1)
@@ -240,6 +258,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		_toggle_mode()
 
 
+var dbg_force_aim := false  # только для отладочных скриптов (принудительное прицеливание)
+
+
 ## Рука «приклеена» к камере: повторяет её поворот вокруг рычага, поэтому на экране
 ## оружие стоит на месте. При смене вида смещение плавно меняется.
 func _process(delta: float) -> void:
@@ -248,18 +269,25 @@ func _process(delta: float) -> void:
 	var armed := current != null
 	var sprinting: bool = _player.call("is_sprinting")
 
-	# Прицеливание (ПКМ): не во время бега, перезарядки и перехода в положение лёжа
-	var prone_trans := _player.has_method("is_prone_transitioning") and bool(_player.call("is_prone_transitioning"))
-	var want_aim := armed and not (armed and current.melee) and not _reloading and not sprinting and not prone_trans \
-		and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_pressed("aim")
+	# Прицеливание (ПКМ): не во время бега и перезарядки
+	var want_aim := armed and not (armed and current.melee) and not _reloading and not sprinting and _player.is_on_floor() \
+		and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and (Input.is_action_pressed("aim") or dbg_force_aim)
 	if want_aim != _aiming:
 		_aiming = want_aim
 		aim_changed.emit(_aiming)
 	_aim_blend = move_toward(_aim_blend, 1.0 if _aiming else 0.0, delta * 8.0)
 	_tp_aim_blend = move_toward(_tp_aim_blend, 1.0 if _aiming else 0.0, delta * 7.0)
 	var run_gait: bool = float(_player.call("get_move_speed")) >= float(_player.get("anim_run_threshold"))
-	_tp_run_blend = move_toward(_tp_run_blend, 1.0 if (run_gait and not _aiming) else 0.0, delta * 5.0)
+	# при перезарядке оружие встаёт в обычную позу груди (под неё записана анимация рук), иначе руки уходят от ствола
+	var run_pose := run_gait and not _aiming and not _reloading
+	_tp_run_blend = move_toward(_tp_run_blend, 1.0 if run_pose else 0.0, delta * (9.0 if _reloading else 5.0))
 	_sprint_blend = move_toward(_sprint_blend, 1.0 if (armed and sprinting) else 0.0, delta * 6.0)
+	_sg_reach_update(delta)
+	var lr_kind := String(current.fp_pose) if armed else ""
+	var lr_ok: bool = armed and LOW_READY_KINDS.has(lr_kind) and not current.melee and not _reloading and _draw_t >= 1.0 and _atk_step < 0 \
+		and _player.is_on_floor() and (_aiming or not run_gait) and not sprinting \
+		and float(_player.get("_tp_insp_t")) < 0.0
+	_lr_w = move_toward(_lr_w, 1.0 if lr_ok else 0.0, delta * 7.0)
 
 	# При прицеливании поворот мыши и шаг медленнее, обзор уже
 	_player.set("look_scale", lerpf(1.0, 0.55, _aim_blend))
@@ -283,6 +311,7 @@ func _process(delta: float) -> void:
 		if _flash_time <= 0.0:
 			_flash_light.visible = false
 			_flash_quad.visible = false
+			_flash_extra.visible = false
 	_bloom = move_toward(_bloom, 0.0, delta * 3.0)
 	_empty_notice_cd = maxf(_empty_notice_cd - delta, 0.0)
 
@@ -341,17 +370,48 @@ func _update_weapon_motion(delta: float, arm: Node3D, first_person: bool) -> voi
 	# Бег: ствол опущен и уведён в сторону
 	var sprint_off := Vector3(-0.06, -0.05, 0.05) * _sprint_blend
 	# Для магазинного оружия крен положительный (+0.22), чтобы левое плечо уходило вниз за экран, а не в камеру
-	var reload_off := Vector3(0.05, 0.06, -0.14) * reload_k * (0.0 if sg_gun else 1.0)
+	var reload_off := Vector3(0.05, 0.05, -0.05) * reload_k * (0.0 if sg_gun else 1.0)
 	var reload_pitch := (0.12 if sg_gun else 0.20) * reload_k
 	var reload_roll := (-0.8 if sg_gun else 0.22) * reload_k
 	var draw_off := Vector3(0.05, -0.32, 0.12) * draw_k
 	var sway_k := 2.5 if current.melee else 1.0   # нож заметнее реагирует на поворот камеры
 	var sway_pos := Vector3(-_sway.y * 0.35, _sway.x * 0.35, 0.0) if current.melee else Vector3.ZERO
-	_model_holder.position = current.hold_offset + sway_pos + Vector3(0.0, 0.0, _kick) + bob + sprint_off + run_sway_pos + reload_off + draw_off + _atk_pos
+	# Осмотр оружия при долгом простое
+	var calm_now: bool = first_person and speed < 0.2 and not _aiming and not _reloading and _sprint_blend < 0.01 and _atk_step < 0 \
+		and _draw_t >= 1.0 and absf(_kick) < 0.002 and not _sg_active and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	if calm_now:
+		_idle_t += delta
+	else:
+		_idle_t = 0.0
+	if _insp_p < 0.0 and _idle_t >= _next_insp:
+		_insp_p = 0.0
+		_insp_kind = 0 if current.melee else (randi() % 2)
+		_idle_t = 0.0
+		_next_insp = randf_range(14.0, 24.0)
+	_insp_k = move_toward(_insp_k, 1.0 if calm_now else 0.0, delta * 6.0)
+	if _insp_p >= 0.0:
+		if calm_now:
+			_insp_p += delta / float(INSPECT_DUR[_insp_kind])
+		if _insp_p >= 1.0 or (not calm_now and _insp_k <= 0.0):
+			_insp_p = -1.0
+	_insp_pos = Vector3.ZERO
+	_insp_rot = Vector3.ZERO
+	if _insp_p >= 0.0:
+		var bell := (0.5 - 0.5 * cos(_insp_p * TAU))
+		bell = smoothstep(0.0, 1.0, bell) * _insp_k
+		if _insp_kind == 0:
+			# повернуть оружие боком к себе и чуть приблизить
+			_insp_pos = Vector3(0.0, 0.03, 0.05) * bell
+			_insp_rot = Vector3(0.16, -0.5, 0.18 * sin(_insp_p * TAU * 2.0)) * bell
+		else:
+			# наклонить, как будто проверяешь затвор или магазин, и слегка покачать
+			_insp_pos = Vector3(-0.03, -0.02, 0.07) * bell
+			_insp_rot = Vector3(-0.08, 0.15, 0.95 + 0.06 * sin(_insp_p * TAU * 3.0)) * bell
+	_model_holder.position = current.hold_offset + sway_pos + Vector3(0.0, 0.0, _kick) + bob + sprint_off + run_sway_pos + reload_off + draw_off + _atk_pos + _insp_pos
 	_model_holder.rotation = Vector3(
-		_sway.x * sway_k + _kick_rot + deg_to_rad(current.fp_pitch_deg) + _atk_rot.x - 0.35 * _sprint_blend + run_sway_rot.x + reload_pitch - 0.9 * draw_k + _ads_extra() - _sight_tilt() * _aim_blend,
-		_sway.y * sway_k + 0.55 * _sprint_blend + run_sway_rot.y + 0.25 * draw_k + _atk_rot.y,
-		reload_roll + run_sway_rot.z + 0.3 * draw_k + clampf(-_sway.y * 0.6 * sway_k, -0.25, 0.25) + _atk_rot.z
+		_sway.x * sway_k + _kick_rot + deg_to_rad(current.fp_pitch_deg) + _atk_rot.x + _insp_rot.x - 0.35 * _sprint_blend + run_sway_rot.x + reload_pitch - 0.9 * draw_k + _ads_extra() - _sight_tilt() * _aim_blend,
+		_sway.y * sway_k + 0.55 * _sprint_blend + run_sway_rot.y + 0.25 * draw_k + _atk_rot.y + _insp_rot.y,
+		reload_roll + run_sway_rot.z + 0.3 * draw_k + clampf(-_sway.y * 0.6 * sway_k, -0.25, 0.25) + _atk_rot.z + _insp_rot.z
 	)
 	if _hands != null and is_instance_valid(_hands):
 		_hands.visible = first_person   # руки видны только от первого лица
@@ -400,11 +460,8 @@ func _physics_process(delta: float) -> void:
 		return
 	if _player.call("is_sprinting"):
 		return   # на бегу оружие опущено, стрелять нельзя
-	if _player.has_method("is_prone_transitioning") and bool(_player.call("is_prone_transitioning")):
-		return
-	var prone_now: bool = _player.has_method("is_prone") and bool(_player.call("is_prone"))
-	if (String(current.fp_pose) == "rifle" or String(current.fp_pose) == "machine_gun" or String(current.fp_pose) == "shotgun") and not bool(_player.call("is_first_person")) and not (_aiming and _tp_aim_blend > 0.5) and not prone_now:
-		return   # автомат и пулемёт от третьего лица в расслабленной позе: стрелять нельзя (пистолет и лёжа можно)
+	if (String(current.fp_pose) == "rifle" or String(current.fp_pose) == "machine_gun" or String(current.fp_pose) == "shotgun") and not bool(_player.call("is_first_person")) and not (_aiming and _tp_aim_blend > 0.5):
+		return   # автомат и пулемёт от третьего лица в расслабленной позе: стрелять нельзя (пистолет можно)
 
 	if current.melee:
 		if Input.is_action_just_pressed("fire"):
@@ -585,6 +642,7 @@ func _fire_bullet() -> void:
 		_spawn_tracer(_muzzle.global_position, tracer_end)
 	_muzzle_flash()
 	_shot_player.play()
+	get_tree().call_group("enemy", "hear_noise", _player.global_position, 38.0)
 
 	# Отдача: камера подпрыгивает, оружие дёргается назад
 	_bloom = minf(_bloom + current.spread_deg * 0.4, current.spread_deg * 3.0)
@@ -601,6 +659,7 @@ func _fire_bullet() -> void:
 	_player.call("add_recoil", pitch, current.recoil_yaw_deg * recoil_scale * yaw_dir * randf())
 	_recoil_accum += pitch * 0.6   # 60% подъёма камера потом вернёт сама
 	_since_shot = 0.0
+	_player.call("on_weapon_fired", clampf(current.recoil_pitch_deg / 1.2, 0.6, 2.0) * (0.7 if String(current.fp_pose) == "pistol" else 1.0))
 
 
 ## Следующий удар комбо: режущий слева -> режущий справа -> колющий.
@@ -697,12 +756,11 @@ func _apply_hit(hit: Dictionary) -> void:
 	if collider != null and collider.has_method("apply_hit"):
 		var result: Variant = collider.call("apply_hit", current.damage, point, normal)
 		hit_confirmed.emit(result is bool and result)
-		_spawn_sparks(point, normal, Color(1.0, 0.75, 0.35))
 		return
 	if collider != null and collider.has_method("take_damage"):
 		collider.call("take_damage", current.damage)
 		hit_confirmed.emit(false)
-	_spawn_sparks(point, normal, Color(0.9, 0.85, 0.7))
+	ShotFx.impact(_scene_root(), point, normal)
 	_spawn_hole(point, normal)
 
 
@@ -797,14 +855,8 @@ func _build_nodes() -> void:
 	_flash_light.visible = false
 	_muzzle.add_child(_flash_light)
 
-	_flash_quad = MeshInstance3D.new()
-	var quad := QuadMesh.new()
-	quad.size = Vector2(0.28, 0.28)
-	quad.material = Fx.particle_material(Color(1.0, 0.7, 0.3))
-	_flash_quad.mesh = quad
-	_flash_quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_flash_quad.visible = false
-	_muzzle.add_child(_flash_quad)
+	_flash_quad = ShotFx.make_star(_muzzle)
+	_flash_extra = ShotFx.make_flames(_muzzle)
 
 	_shot_player = _make_audio(null, -14.0)
 	_shot_player.max_polyphony = 4
@@ -882,10 +934,10 @@ func _build_model() -> void:
 
 
 func _muzzle_flash() -> void:
-	_flash_light.visible = true
-	_flash_quad.visible = true
-	_flash_quad.rotation.z = randf() * TAU
-	_flash_time = 0.04
+	var kind := String(current.fp_pose)
+	ShotFx.flash(_flash_quad, _flash_extra, _flash_light, kind)
+	_flash_time = 0.055
+	ShotFx.muzzle_burst(_scene_root(), _muzzle, kind, _player)
 
 
 func _scene_root() -> Node:
@@ -893,26 +945,7 @@ func _scene_root() -> Node:
 
 
 func _spawn_tracer(from: Vector3, to: Vector3) -> void:
-	var length := from.distance_to(to)
-	if length < 0.5:
-		return
-	var mesh := MeshInstance3D.new()
-	var box := BoxMesh.new()
-	box.size = Vector3(0.012, 0.012, length)
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	mat.albedo_color = Color(1.0, 0.85, 0.5, 0.8)
-	box.material = mat
-	mesh.mesh = box
-	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_scene_root().add_child(mesh)
-	mesh.global_position = (from + to) * 0.5
-	mesh.look_at(to, Vector3.UP if absf((to - from).normalized().y) < 0.99 else Vector3.RIGHT)
-	var tween := mesh.create_tween()
-	tween.tween_property(mat, "albedo_color:a", 0.0, 0.07)
-	tween.tween_callback(mesh.queue_free)
+	ShotFx.tracer(_scene_root(), from, to)
 
 
 func _spawn_sparks(point: Vector3, normal: Vector3, color: Color) -> void:
@@ -1078,6 +1111,9 @@ func _update_tp_weapon(first_person: bool) -> void:
 		if _tp_model != null and is_instance_valid(_tp_model):
 			_tp_model.queue_free()
 		_tp_model = null
+		_follow_w = 0.0
+		if follow != null:
+			follow.set("w", 0.0)
 		return
 	if _tp_model == null or not is_instance_valid(_tp_model):
 		return
@@ -1085,8 +1121,10 @@ func _update_tp_weapon(first_person: bool) -> void:
 	if not TP_LOW.has(kind):
 		kind = "rifle"
 	_tp_model.visible = not first_person
-	_tp_model.transform = (TP_LOW[kind] as Transform3D).interpolate_with(TP_AIM[kind] as Transform3D, smoothstep(0.0, 1.0, _tp_aim_blend))
-	if TP_RUN.has(kind) and _tp_run_blend > 0.001:
+	_tp_model.transform = (TP_LOW[kind] as Transform3D).interpolate_with(_aim_tf(kind), smoothstep(0.0, 1.0, _tp_aim_blend))
+	if TP_RUN_TF.has(kind) and _tp_run_blend > 0.001:
+		_tp_model.transform = _tp_model.transform.interpolate_with(TP_RUN_TF[kind] as Transform3D, smoothstep(0.0, 1.0, _tp_run_blend))
+	elif TP_RUN.has(kind) and _tp_run_blend > 0.001:
 		var rr: Array = TP_RUN[kind]
 		var run_tf := Transform3D(Basis(Vector3.UP, deg_to_rad(float(rr[2]))) * Basis(Vector3.RIGHT, deg_to_rad(float(rr[1]))) * Basis(Vector3.UP, PI), rr[0] as Vector3)
 		_tp_model.transform = _tp_model.transform.interpolate_with(run_tf, smoothstep(0.0, 1.0, _tp_run_blend))
@@ -1102,30 +1140,30 @@ func _update_tp_weapon(first_person: bool) -> void:
 		var pitch := lerpf(float(pth[2]), pitch_low, k)
 		_tp_model.transform = Transform3D(Basis(Vector3.UP, deg_to_rad(yaw_low)) * Basis(Vector3.RIGHT, deg_to_rad(pitch)) * Basis(Vector3.UP, PI), Vector3(ro.x, ro.z - 1.242, -ro.y))
 	# Отдача в третьем лице: оружие толкает назад и подбрасывает ствол (у автомата слабее)
-	var prone_w := float(_player.call("get_prone_blend")) if _player.has_method("get_prone_blend") else 0.0
-	if prone_w > 0.001 and TP_PRONE.has(kind):
-		var gw := smoothstep(0.15, 0.85, prone_w)
-		var prone_tf := TP_PRONE[kind] as Transform3D
-		if _draw_t < 1.0:
-			# оружие достают лёжа: выезжает из-под тела к положению для стрельбы
-			var dk := smoothstep(0.0, 1.0, _draw_t)
-			prone_tf.origin += Vector3(0.12, -0.04, -0.32) * (1.0 - dk)
-		_tp_model.transform = _tp_model.transform.interpolate_with(prone_tf, gw)
-		# при ползании оружие движется вместе с руками (те же формулы, что gun_sway в gen_prone)
-		var cph := float(_player.call("get_crawl_phase")) if _player.has_method("get_crawl_phase") else -1.0
-		_crawl_sway_w = move_toward(_crawl_sway_w, 1.0 if cph >= 0.0 else 0.0, get_process_delta_time() * 6.0)
-		if _crawl_sway_w > 0.001 and cph >= 0.0:
-			var sw := Vector3(0.02 * cos(TAU * cph), 0.012 * absf(sin(TAU * cph)), -0.04 * sin(TAU * cph))
-			var tpp := _tp_model.transform
-			tpp.origin += sw * _crawl_sway_w * gw
-			_tp_model.transform = tpp
+	if _lr_w > 0.001 and LOW_READY_KINDS.has(kind):
+		_tp_model.transform = _tp_model.transform.interpolate_with(_low_ready_tf(kind), _lr_w)
 	var rk := 1.0 if kind == "pistol" else 0.55
 	var tpt := _tp_model.transform
 	tpt.origin += Vector3(0.0, 0.0, -_kick * 0.5 * rk + 0.0)
 	tpt.basis = Basis(Vector3.RIGHT, -_kick_rot * 1.1 * rk) * tpt.basis
+	if kind == "pistol" and _player.get("_torso_aim") != null:
+		tpt.origin += Vector3(_player.get("_torso_aim").get("arm_delta"))   # руки сдвинуты влево вместе с оружием
 	_tp_model.transform = tpt
 	if current.melee and TP_HAND.has(kind):
 		_tp_model.transform = TP_HAND[kind] as Transform3D
+	if follow != null:
+		var insp: bool = float(_player.get("_tp_insp_t")) >= 0.0
+		var hold: bool = not first_person and not current.melee and grips.has(kind) and (insp or _aiming or _lr_w > 0.5) and not _reloading and _draw_t >= 1.0
+		_follow_w = move_toward(_follow_w, 1.0 if hold else 0.0, get_process_delta_time() * 7.0) if _draw_t >= 1.0 else 0.0
+		follow.set("model", _tp_model)
+		if grips.has(kind):
+			var g: Array = grips[kind]
+			follow.set("grip", g[0])
+			follow.set("grip_l", (g[1] as Transform3D).interpolate_with(g[2], smoothstep(0.0, 1.0, _tp_aim_blend)))
+		follow.set("base", _tp_model.transform)
+		follow.set("kick", _kick * 0.5 * rk)
+		follow.set("kick_rot", _kick_rot * 1.1 * rk)
+		follow.set("w", _follow_w)
 	for child in _model_holder.get_children():
 		if child.is_in_group("weapon_model"):
 			(child as Node3D).visible = first_person
@@ -1134,6 +1172,17 @@ func _update_tp_weapon(first_person: bool) -> void:
 	if not first_person:
 		# вспышка и звук выстрела идут от настоящего ствола
 		_model_holder.global_transform = _tp_model.global_transform
+
+
+func _aim_tf(kind: String) -> Transform3D:
+	return aim_tfs.get(kind, TP_AIM[kind]) as Transform3D
+
+
+## Положение оружия «наготове» (при входе в прицел переходит в положение прицеливания).
+func _low_ready_tf(kind: String) -> Transform3D:
+	var aim_tf := _aim_tf(kind)
+	var ready := ready_tfs.get(kind, aim_tf) as Transform3D
+	return ready.interpolate_with(aim_tf, smoothstep(0.0, 1.0, _tp_aim_blend))
 
 
 # --- Прицеливание по мушке ----------------------------------------------------
@@ -1352,6 +1401,8 @@ const SG_IN0 := 0.31            # патрон вставлен в бараба�
 const SG_LOOP_START := 0.35
 ## Положение патрона в пальцах относительно кости Hand.L (рассчитано в Blender)
 const SG_SHELL_HAND := Transform3D(Basis(Vector3(-0.10603, 0.06029, -0.99253), Vector3(-0.98940, -0.10603, 0.09925), Vector3(-0.09925, 0.99253, 0.07090)), Vector3(-0.03618, 0.00045, -0.05660))
+## Во сколько раз патрон в руке крупнее модели на земле (в руках мелкий патрон плохо виден)
+const SG_SHELL_SCALE := 1.5
 var _sg_shells: Array = []
 var _sg_active: bool = false
 var _sg_u: float = 0.0
@@ -1374,7 +1425,7 @@ func _sg_begin() -> void:
 
 
 func _sg_update(delta: float) -> void:
-	if _sg_u > 0.05 and (Input.is_action_just_pressed("fire") or Input.is_action_just_pressed("reload") or bool(_player.call("is_sprinting"))):
+	if _sg_u > 0.05 and (Input.is_action_just_pressed("fire") or Input.is_action_just_pressed("reload") or Input.is_action_pressed("aim") or bool(_player.call("is_sprinting"))):
 		_sg_end(true)
 		return
 	_sg_u += delta * SG_RATE
@@ -1404,6 +1455,46 @@ func _sg_end(interrupted: bool) -> void:
 
 
 ## Время анимации перезарядки дробовика (доля 0..1): вход, потом цикл
+## Куда сместить левую кисть при вставке дроби, чтобы патрон попал в барабан (точка в системе меша SG_export, м)
+const SG_REACH_TARGET := Vector3(-0.037, 0.005, 0.041)
+var _sg_reach_s: float = 0.0
+
+
+## Вес «кисть тянется к барабану»: растёт перед вставкой каждого патрона и спадает после.
+func sg_shell_off() -> Vector3:
+	return SG_SHELL_HAND.origin
+
+
+func sg_reach_w() -> float:
+	return _sg_reach_s
+
+
+func _sg_reach_update(delta: float) -> void:
+	var target := 0.0
+	if _sg_active and current != null and String(current.fp_pose) == "shotgun":
+		var x := _sg_u - SG_IN0
+		x -= roundf(maxf(x, 0.0) / SG_PERIOD) * SG_PERIOD
+		target = smoothstep(-0.09, -0.04, x) * (1.0 - smoothstep(-0.005, 0.045, x))
+	_sg_reach_s = move_toward(_sg_reach_s, target, delta * 10.0)
+	var hr: Object = _player.get("_hand_reach")
+	if hr != null:
+		hr.set("w", _sg_reach_s)
+		if _sg_reach_s > 0.001:
+			hr.set("target_world", sg_reach_world(true))
+			hr.set("hold_off", SG_SHELL_HAND.origin)
+
+
+## Точка барабана в мировых координатах для модели оружия от первого (tp=false) или третьего лица.
+func sg_reach_world(tp: bool) -> Vector3:
+	var root: Node = _tp_model if tp else _model_holder
+	if root == null or not is_instance_valid(root):
+		return Vector3.ZERO
+	var mi := root.find_child("SG_export", true, false) as Node3D
+	if mi == null:
+		return Vector3.ZERO
+	return mi.global_transform * SG_REACH_TARGET
+
+
 func sg_anim_u() -> float:
 	if _sg_u <= SG_LOOP_START:
 		return _sg_u
@@ -1420,7 +1511,7 @@ func _make_shell(hand: Node3D) -> Node3D:
 	for node in shell.find_children("*", "GeometryInstance3D", true, false):
 		(node as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	hand.add_child(shell)
-	shell.transform = SG_SHELL_HAND
+	shell.transform = SG_SHELL_HAND.scaled_local(Vector3.ONE * SG_SHELL_SCALE)
 	return shell
 
 

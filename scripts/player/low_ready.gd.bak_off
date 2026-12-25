@@ -1,0 +1,27 @@
+extends SkeletonModifier3D
+## «Оружие наготове»: обе руки с оружием вместе опускаются вокруг линии плеч на deg градусов
+## (ствол смотрит вниз, приклад у плеча, левая рука на цевье). Жёсткий поворот, поэтому хват не меняется.
+
+var deg: float = 0.0
+
+
+func _process_modification() -> void:
+	if absf(deg) < 0.01:
+		return
+	var sk := get_skeleton()
+	if sk == null:
+		return
+	var sl := sk.find_bone("Shoulder.L")
+	var sr := sk.find_bone("Shoulder.R")
+	if sl < 0 or sr < 0:
+		return
+	var axis := sk.get_bone_global_pose(sl).origin - sk.get_bone_global_pose(sr).origin
+	if axis.length() < 0.01:
+		return
+	var r := Basis(axis.normalized(), deg_to_rad(deg))   # + : ствол вниз (ось — влево)
+	for bi: int in [sl, sr]:
+		var parent := sk.get_bone_parent(bi)
+		var g := sk.get_bone_global_pose(bi)
+		var pg := sk.get_bone_global_pose(parent) if parent >= 0 else Transform3D.IDENTITY
+		var local := pg.affine_inverse() * Transform3D(r * g.basis, g.origin)
+		sk.set_bone_pose_rotation(bi, local.basis.get_rotation_quaternion())

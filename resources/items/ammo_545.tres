@@ -11,6 +11,7 @@ display_name = "Патроны 5.45×39"
 description = "Автоматные патроны. Подходят к АК-74 и его вариантам."
 icon = ExtResource("2_icon")
 weight = 0.012
+price = 8
 category = 2
 max_stack = 60
 heal_amount = 0.0

@@ -16,11 +16,17 @@ const BELT_SCALE := 0.62
 const DET_OFFSET := Vector3(0.0, -0.02, -0.06)
 const DET_TILT := -18.0
 const DET_FOV := 66.0
+## На вкладке карты взгляд чуть ближе к экрану, чтобы подписи читались
+const MAP_FOV := 43.0
+const MARKS_PATH := "user://pda_marks.json"
 ## Какую долю качания камеры гасим у КПК в руках (0 — как есть, 1 — КПК неподвижен в кадре)
 const BOB_DAMP := 0.65
 
 var state: State = State.BELT
 var battery: float = 84.0
+## Свои метки на карте: {"x", "z", "kind", "text"}; хранятся в MARKS_PATH
+var marks: Array[Dictionary] = []
+var marks_path: String = MARKS_PATH
 
 var _t: float = 0.0
 var _clock: float = 0.0
@@ -31,6 +37,7 @@ var _belt_root: Node3D
 var _last_rot := Vector2.ZERO
 var _sway := Vector2.ZERO
 var _det_k: float = 0.0
+var _map_k: float = 0.0
 var _hand_root: Node3D
 var _led_mat: StandardMaterial3D
 var _led_light: OmniLight3D
@@ -47,6 +54,7 @@ var _hidden_hud: Array[Control] = []
 
 
 func _ready() -> void:
+	add_to_group("pda")
 	_player = get_parent() as CharacterBody3D
 	_weapons = _player.get_node_or_null("WeaponController")
 	_camera = _player.get_node_or_null("SpringArm3D/Camera3D") as Camera3D
@@ -55,6 +63,7 @@ func _ready() -> void:
 		set_process_input(false)
 		return
 	_setup_input()
+	load_marks()
 	_build_viewport()
 	_build_belt()
 	_build_hand()
@@ -68,6 +77,50 @@ func _setup_input() -> void:
 	var ev := InputEventKey.new()
 	ev.physical_keycode = KEY_T
 	InputMap.action_add_event("pda", ev)
+
+
+# --- метки ----------------------------------------------------------------------
+
+func add_mark(pos: Vector2, kind: int, text: String) -> int:
+	marks.append({"x": pos.x, "z": pos.y, "kind": kind, "text": text})
+	_save_marks()
+	return marks.size() - 1
+
+
+func set_mark(index: int, kind: int, text: String) -> void:
+	if index >= 0 and index < marks.size():
+		marks[index]["kind"] = kind
+		marks[index]["text"] = text
+		_save_marks()
+
+
+func remove_mark(index: int) -> void:
+	if index >= 0 and index < marks.size():
+		marks.remove_at(index)
+		_save_marks()
+
+
+func load_marks() -> void:
+	marks.clear()
+	if not FileAccess.file_exists(marks_path):
+		return
+	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(marks_path))
+	if not data is Array:
+		return
+	for m: Variant in data:
+		if m is Dictionary and m.has("x") and m.has("z"):
+			marks.append({"x": float(m["x"]), "z": float(m["z"]), "kind": int(m.get("kind", 0)), "text": String(m.get("text", ""))})
+
+
+func _save_marks() -> void:
+	var f := FileAccess.open(marks_path, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(marks))
+
+
+## Идёт набор текста метки: игрок в это время не должен двигаться
+func is_typing() -> bool:
+	return state == State.ACTIVE and _ui != null and bool(_ui.call("is_typing"))
 
 
 # --- построение ---------------------------------------------------------------
@@ -264,6 +317,23 @@ func pressure() -> float:
 # --- управление --------------------------------------------------------------------
 
 func _input(event: InputEvent) -> void:
+	# пока набирается текст метки, клавиатура принадлежит КПК (в том числе T и Esc)
+	if is_typing() and event is InputEventKey:
+		if event.pressed:
+			_ui.call("type_key", event)
+		get_viewport().set_input_as_handled()
+		return
+	# на вкладке карты мышь водит курсор по экрану КПК, а не поворачивает камеру
+	if state == State.ACTIVE and bool(_ui.call("map_open")):
+		if event is InputEventMouseMotion:
+			_ui.call("map_motion", (event as InputEventMouseMotion).screen_relative)
+			get_viewport().set_input_as_handled()
+			return
+		if event is InputEventMouseButton:
+			var button := event as InputEventMouseButton
+			_ui.call("map_button", button.button_index, button.pressed)
+			get_viewport().set_input_as_handled()
+			return
 	if event.is_action_pressed("pda"):
 		_toggle()
 		get_viewport().set_input_as_handled()
@@ -289,8 +359,6 @@ func _input(event: InputEvent) -> void:
 
 func _can_raise() -> bool:
 	if float(_player.get("health")) <= 0.0:
-		return false
-	if bool(_player.call("is_prone")) or bool(_player.call("is_prone_transitioning")):
 		return false
 	return battery > 0.0 or true
 
@@ -328,6 +396,7 @@ func _raise() -> void:
 func _lower() -> void:
 	state = State.LOWERING
 	_ui.set("det_on", false)
+	_ui.call("cancel_edit")
 	_t = minf(_t, RAISE_TIME)
 	beep("lower")
 
@@ -336,6 +405,7 @@ func _finish_lower() -> void:
 	state = State.BELT
 	_t = 0.0
 	_det_k = 0.0
+	_map_k = 0.0
 	_ui.set("det_on", false)
 	_hand_root.visible = false
 	_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
@@ -386,7 +456,7 @@ func _process(delta: float) -> void:
 			drain += 0.04
 	battery = maxf(battery - drain * delta, 0.0)
 
-	if state != State.BELT and (float(_player.get("health")) <= 0.0 or bool(_player.call("is_prone")) or bool(_player.call("is_prone_transitioning"))):
+	if state != State.BELT and float(_player.get("health")) <= 0.0:
 		if state != State.LOWERING:
 			_lower()
 
@@ -431,7 +501,10 @@ func _process(delta: float) -> void:
 		# Покачивание камеры при ходьбе и беге передаётся КПК и рукам лишь частично
 		sw = Transform3D(Basis.IDENTITY, Vector3(_camera.h_offset, _camera.v_offset, 0.0) * BOB_DAMP) * sw
 		_hand_root.transform = sw * _pose(e)
-		_camera.fov = lerpf(_base_fov, lerpf(ZOOM_FOV, DET_FOV, dk), e)
+		var map_goal := 1.0 if (state == State.ACTIVE and bool(_ui.call("map_open"))) else 0.0
+		_map_k = move_toward(_map_k, map_goal, delta / 0.3)
+		var view_fov := lerpf(lerpf(ZOOM_FOV, DET_FOV, dk), MAP_FOV, smoothstep(0.0, 1.0, _map_k))
+		_camera.fov = lerpf(_base_fov, view_fov, e)
 		var arms := _player.get_node_or_null("FpArms")
 		if arms != null:
 			arms.call("pda_pose", k, sw)

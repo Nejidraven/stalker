@@ -11,6 +11,7 @@ extends Node3D
 @export var max_radius: float = 85.0
 @export var spawn_clear_radius: float = 8.0
 
+const Layout := preload("res://scripts/world/zone_layout.gd")
 const FLOOR_HEIGHT := 3.2
 const WALL_THICKNESS := 0.4
 
@@ -49,6 +50,16 @@ func _ready() -> void:
 	_load_models()
 	_spawn_buildings()
 	_spawn_trees()
+	_clear_road_and_hangars()
+
+
+## Всё, что попало на дорогу или на место ангара, убирается (остальная расстановка не меняется).
+func _clear_road_and_hangars() -> void:
+	for child: Node in get_children():
+		var n := child as Node3D
+		if n != null and Layout.occupied(Vector2(n.position.x, n.position.z)):
+			remove_child(n)
+			n.queue_free()
 
 
 func _load_models() -> void:

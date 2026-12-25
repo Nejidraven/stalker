@@ -25,7 +25,11 @@ var _run_k: float = 0.0   # 1 — нож и бег: руки стоят на т�
 var _reload_on: bool = false
 var _hand_l_attach: BoneAttachment3D
 var _pda_on: bool = false
+var _suit_state: Dictionary = {}
 var _pda_sway := Transform3D.IDENTITY
+var _reach: SkeletonModifier3D   # левая кисть тянется к барабану при вставке дроби
+var _hand_tweak: SkeletonModifier3D   # левая кисть левее, мизинец убран
+var _react: SkeletonModifier3D   # тряска рук от выстрелов
 var _left_hide: float = 0.0   # 1 — левая рука свёрнута (удар ножом: рука едет вместе с ножом и мелькала бы перед камерой)
 
 
@@ -49,8 +53,19 @@ func _ready() -> void:
 	for node in model.find_children("*", "GeometryInstance3D", true, false):
 		(node as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_anim = model.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	AnimTweak.soften_walk(_anim)
 	_skeleton = model.find_child("Skeleton3D", true, false) as Skeleton3D
 	if _skeleton != null:
+		_react = SkeletonModifier3D.new()
+		_react.set_script(load("res://scripts/player/body_react.gd"))
+		_react.set("fp_mode", true)
+		_skeleton.add_child(_react)
+		_hand_tweak = SkeletonModifier3D.new()
+		_hand_tweak.set_script(load("res://scripts/player/fp_hand_tweak.gd"))
+		_skeleton.add_child(_hand_tweak)
+		_reach = SkeletonModifier3D.new()
+		_reach.set_script(load("res://scripts/player/hand_reach.gd"))
+		_skeleton.add_child(_reach)
 		for bone_name in ["Shoulder.L", "UpperArm.L"]:
 			var bi := _skeleton.find_bone(bone_name)
 			if bi >= 0:
@@ -60,10 +75,16 @@ func _ready() -> void:
 			var anim := _anim.get_animation(anim_name)
 			if anim != null:
 				var s := String(anim_name)
-				var one_shot := s.ends_with("_reload") or s.begins_with("jump") or s.begins_with("prone_down") or s.begins_with("prone_up") or s.begins_with("draw_") or s.begins_with("attack_") or s.begins_with("pda_")
+				var one_shot := s.ends_with("_reload") or s.begins_with("jump") or s.begins_with("draw_") or s.begins_with("attack_") or s.begins_with("pda_")
 				anim.loop_mode = Animation.LOOP_NONE if one_shot else Animation.LOOP_LINEAR
 		play("idle", 1.0)
 	_ok = true
+
+
+## Встряска рук от выстрела
+func shake(strength: float) -> void:
+	if _react != null:
+		_react.call("shake", strength)
 
 
 ## true, если модель рук загрузилась (тогда старые руки-заглушки не нужны)
@@ -94,6 +115,10 @@ func play(base: String, speed: float) -> void:
 		var next_fp := anim_name.begins_with("fp_")
 		if cur_fp != next_fp or (cur_fp and next_fp and cur.get_slice("_", 1) != anim_name.get_slice("_", 1)):
 			blend = 0.0
+		elif cur.ends_with("_reload"):
+			# прерванная перезарядка (ПКМ, бег): сразу в позу оружия; обычное окончание — мягче, без рывка рук
+			var cut: bool = Input.is_action_pressed("aim") or bool(_player.call("is_sprinting"))
+			blend = 0.06 if cut else 0.2
 		_anim.play(anim_name, blend)
 		if phase >= 0.0:
 			_anim.seek(phase * _anim.current_animation_length, false)
@@ -120,6 +145,11 @@ func seek_reload(kind: String, u: float) -> void:
 		_anim.play(n, 0.0)   # без перехода: при нулевой скорости переход завис бы и рука стояла на месте
 	_anim.speed_scale = 0.0
 	_anim.seek(u * _anim.get_animation(n).length, true)
+
+
+## Броня: руки костюма вместо обычных. Пустой путь возвращает прежние руки.
+func set_suit(path: String) -> void:
+	SuitSkin.apply(_skeleton, path, _suit_state, false)
 
 
 ## КПК: время анимации pda_up задаёт код КПК (доля 0..1), отрицательное значение выключает режим.
@@ -171,14 +201,22 @@ func _process(delta: float) -> void:
 		return
 	var weapon: Variant = _weapons.get("current") if _weapons != null else null
 	_update_left_arm(weapon)
+	if _reach != null and _weapons != null and _weapons.has_method("sg_reach_w"):
+		var rw: float = _weapons.call("sg_reach_w")
+		_reach.set("w", rw)
+		if rw > 0.001:
+			_reach.set("target_world", _weapons.call("sg_reach_world", false))
+			_reach.set("hold_off", _weapons.call("sg_shell_off"))
+	if _hand_tweak != null:
+		var kind_t := String(weapon.get("fp_pose")) if weapon != null else ""
+		var tw := 1.0 if (kind_t in ["rifle", "machine_gun", "shotgun"] and not _reload_on and _run_k < 0.01) else 0.0
+		_hand_tweak.set("w", move_toward(float(_hand_tweak.get("w")), tw, delta * 8.0))
 	# Бег с ножом: руки двигаются как у тела (те же анимации, что от третьего лица), а не держат нож в кадре
 	var knife_run: bool = weapon != null and String(weapon.get("fp_pose")) == "knife" \
 			and float(_player.call("get_move_speed")) >= float(_player.get("anim_run_threshold"))
 	_run_k = move_toward(_run_k, 1.0 if knife_run else 0.0, delta * 5.0)
 	var yaw := Basis(Vector3.UP, _spring_arm.global_rotation.y)
-	var prone_t: float = float(_player.call("get_prone_blend")) if _player.has_method("get_prone_blend") else 0.0
-	var body_back := lerpf(BODY_BACK, 0.68, prone_t)
-	var body_xf := Transform3D(yaw, _player.global_position + yaw * Vector3(0.0, 0.0, body_back))
+	var body_xf := Transform3D(yaw, _player.global_position + yaw * Vector3(0.0, 0.0, BODY_BACK))
 	if weapon != null:
 		# Руки стоят в системе координат оружия: тело модели сдвинуто так, чтобы камера
 		# оказалась там же, где при запекании поз

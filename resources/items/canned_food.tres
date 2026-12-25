@@ -10,6 +10,7 @@ display_name = "Тушёнка"
 description = "Банка говяжьей тушёнки. Основа рациона сталкера."
 icon = ExtResource("2_icon")
 weight = 0.35
+price = 80
 category = 1
 max_stack = 5
 heal_amount = 0.0

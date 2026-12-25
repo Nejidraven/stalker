@@ -3,6 +3,7 @@ extends StaticBody3D
 ## падает, когда здоровье кончилось, и через несколько секунд встаёт снова.
 ## Попадание в «яблочко» (центр) наносит двойной урон.
 
+const UiStyle := preload("res://scripts/ui/ui_style.gd")
 const MODEL_PATH := "res://assets/target.glb"
 const HIT_SOUND := "res://assets/audio/bullet_hit.wav"
 
@@ -113,10 +114,8 @@ func _show_damage(point: Vector3, amount: float, bullseye: bool) -> void:
 	label.text = ("ЯБЛОЧКО! -%d" if bullseye else "-%d") % roundi(amount)
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.no_depth_test = true
-	label.font_size = 48 if bullseye else 36
 	label.pixel_size = 0.004
-	label.modulate = Color(1.0, 0.85, 0.2) if bullseye else Color(1.0, 1.0, 1.0)
-	label.outline_size = 10
+	UiStyle.style_label3d(label, 52 if bullseye else 40, UiStyle.AMBER if bullseye else UiStyle.BONE)
 	get_tree().current_scene.add_child(label)
 	label.global_position = point + Vector3(0.0, 0.15, 0.0)
 	var tween := label.create_tween()
@@ -152,9 +151,8 @@ func _build_model() -> void:
 func _build_label() -> void:
 	_label = Label3D.new()
 	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_label.font_size = 28
 	_label.pixel_size = 0.004
-	_label.outline_size = 8
+	UiStyle.style_label3d(_label, 30, UiStyle.BONE)
 	_label.position = Vector3(0.0, board_height + 0.75, 0.0)
 	add_child(_label)
 	_update_label()

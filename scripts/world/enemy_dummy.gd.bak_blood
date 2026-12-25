@@ -1,0 +1,190 @@
+extends StaticBody3D
+## Враг «Эгрегор» (лёгкая броня). Пока это болванчик: стоит на месте, играет ту же анимацию покоя,
+## что и игрок (у него тот же риг), принимает попадания, падает и через время встаёт снова.
+## Попадание в голову наносит двойной урон.
+
+const MODEL_PATH := "res://assets/enemy_egregor.glb"
+const PLAYER_MODEL_PATH := "res://assets/stalker_character.glb"
+const HIT_SOUND := "res://assets/audio/bullet_hit.wav"
+const HEAD_HEIGHT := 1.5
+
+@export var max_health: float = 150.0
+@export var respawn_time: float = 5.0
+@export var idle_animation: String = "idle_loop"
+
+var health: float
+var _dead: bool = false
+var _label: Label3D
+var _hit_sound: AudioStreamPlayer3D
+var _fall_tween: Tween
+var _anim: AnimationPlayer
+
+@onready var _pivot: Node3D = $Pivot
+@onready var _shape: CollisionShape3D = $CollisionShape3D
+
+
+func _ready() -> void:
+	add_to_group("target_dummy")
+	add_to_group("enemy")
+	health = max_health
+	_build_model()
+	_build_label()
+	_hit_sound = AudioStreamPlayer3D.new()
+	_hit_sound.stream = Fx.load_stream(HIT_SOUND, false)
+	_hit_sound.volume_db = -10.0
+	_hit_sound.unit_size = 8.0
+	add_child(_hit_sound)
+	_snap_to_ground()
+
+
+func _build_model() -> void:
+	if not ResourceLoader.exists(MODEL_PATH):
+		push_warning("Enemy: нет модели %s" % MODEL_PATH)
+		return
+	var scene := load(MODEL_PATH) as PackedScene
+	if scene == null:
+		return
+	var model := scene.instantiate() as Node3D
+	for node in model.find_children("*", "GeometryInstance3D", true, false):
+		(node as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	_pivot.add_child(model)
+	_anim = model.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	_borrow_player_idle(model)
+	_play_idle()
+
+
+## Берём анимации у игрока (stalker_character.glb): у манекена тот же риг, так что он стоит и двигается точно так же.
+func _borrow_player_idle(model: Node) -> void:
+	if _anim == null or not ResourceLoader.exists(PLAYER_MODEL_PATH):
+		return
+	var sk := model.find_child("Skeleton3D", true, false) as Skeleton3D
+	var src_scene := load(PLAYER_MODEL_PATH) as PackedScene
+	if sk == null or src_scene == null:
+		return
+	var src_root := src_scene.instantiate()
+	var src_player := src_root.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	if src_player != null:
+		var base_path := String(_anim.get_node(_anim.root_node).get_path_to(sk))
+		var lib: AnimationLibrary
+		if _anim.has_animation_library(""):
+			lib = _anim.get_animation_library("")
+		else:
+			lib = AnimationLibrary.new()
+			_anim.add_animation_library("", lib)
+		for an_name in src_player.get_animation_list():
+			if String(an_name).begins_with("fp_"):
+				continue
+			var anim := src_player.get_animation(an_name).duplicate() as Animation
+			var i := 0
+			while i < anim.get_track_count():
+				var tp := String(anim.track_get_path(i))
+				var bone := tp.get_slice(":", 1) if ":" in tp else ""
+				if bone == "" or sk.find_bone(bone) < 0:
+					anim.remove_track(i)
+					continue
+				anim.track_set_path(i, NodePath(base_path + ":" + bone))
+				i += 1
+			if lib.has_animation(an_name):
+				lib.remove_animation(an_name)
+			lib.add_animation(an_name, anim)
+	src_root.free()
+
+
+func _play_idle() -> void:
+	if _anim == null:
+		return
+	var n := ""
+	if _anim.has_animation(idle_animation):
+		n = idle_animation
+	elif _anim.has_animation(idle_animation.trim_suffix("_loop")):
+		n = idle_animation.trim_suffix("_loop")
+	if n == "":
+		return
+	_anim.get_animation(n).loop_mode = Animation.LOOP_LINEAR
+	_anim.play(n)
+
+
+## Ставит врага на землю: рельеф за пределами ровной площадки неровный.
+func _snap_to_ground() -> void:
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var query := PhysicsRayQueryParameters3D.create(
+		global_position + Vector3.UP * 40.0, global_position + Vector3.DOWN * 40.0, 1
+	)
+	query.exclude = [get_rid()]
+	var hit := get_world_3d().direct_space_state.intersect_ray(query)
+	if not hit.is_empty():
+		global_position.y = (hit["position"] as Vector3).y
+
+
+## Вызывается оружием. Возвращает true, если враг убит этим выстрелом.
+func apply_hit(damage: float, point: Vector3, _normal: Vector3) -> bool:
+	if _dead:
+		return false
+	var head := to_local(point).y >= HEAD_HEIGHT
+	var dealt := damage * (2.0 if head else 1.0)
+	health = maxf(health - dealt, 0.0)
+	_update_label()
+	_show_damage(point, dealt, head)
+	if _hit_sound.stream != null:
+		_hit_sound.play()
+	if health <= 0.0:
+		_die()
+		return true
+	return false
+
+
+func _die() -> void:
+	_dead = true
+	_shape.set_deferred("disabled", true)
+	if _anim != null:
+		_anim.pause()
+	if _fall_tween != null and _fall_tween.is_valid():
+		_fall_tween.kill()
+	_fall_tween = create_tween()
+	_fall_tween.tween_property(_pivot, "rotation:x", deg_to_rad(-88.0), 0.6).set_trans(Tween.TRANS_QUAD)
+	_fall_tween.tween_interval(respawn_time)
+	_fall_tween.tween_property(_pivot, "rotation:x", 0.0, 0.4)
+	_fall_tween.tween_callback(_revive)
+
+
+func _revive() -> void:
+	health = max_health
+	_dead = false
+	_shape.set_deferred("disabled", false)
+	_play_idle()
+	_update_label()
+
+
+func _show_damage(point: Vector3, amount: float, head: bool) -> void:
+	var label := Label3D.new()
+	label.text = ("В ГОЛОВУ! -%d" if head else "-%d") % roundi(amount)
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.font_size = 48 if head else 36
+	label.pixel_size = 0.004
+	label.modulate = Color(1.0, 0.85, 0.2) if head else Color(1.0, 1.0, 1.0)
+	label.outline_size = 10
+	get_tree().current_scene.add_child(label)
+	label.global_position = point + Vector3(0.0, 0.15, 0.0)
+	var tween := label.create_tween()
+	tween.set_parallel(true)
+	tween.tween_property(label, "global_position:y", point.y + 0.9, 0.8)
+	tween.tween_property(label, "modulate:a", 0.0, 0.8).set_delay(0.3)
+	tween.chain().tween_callback(label.queue_free)
+
+
+func _build_label() -> void:
+	_label = Label3D.new()
+	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_label.font_size = 28
+	_label.pixel_size = 0.004
+	_label.outline_size = 8
+	_label.position = Vector3(0.0, 2.15, 0.0)
+	add_child(_label)
+	_update_label()
+
+
+func _update_label() -> void:
+	_label.text = "ЭГРЕГОР  %d / %d" % [roundi(health), roundi(max_health)]
+	_label.visible = not _dead

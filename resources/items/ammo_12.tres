@@ -11,6 +11,7 @@ display_name = "Патроны 12 калибра"
 description = "Охотничьи патроны с картечью. Подходят к обрезу с барабаном."
 icon = ExtResource("2_icon")
 weight = 0.05
+price = 12
 category = 2
 max_stack = 24
 heal_amount = 0.0

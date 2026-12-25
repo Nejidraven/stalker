@@ -1,0 +1,165 @@
+extends Control
+## Компас вверху экрана: стороны света, враги и мишени вблизи, радиация и цель
+## (ближайшая зона радиации, как на карте КПК).
+
+const S := preload("res://scripts/ui/ui_style.gd")
+const W := 360.0
+const H := 50.0
+const BAND := 34.0
+const SPAN := 150.0          # сколько градусов помещается в полосе
+const LETTERS: Array[String] = ["С", "СВ", "В", "ЮВ", "Ю", "ЮЗ", "З", "СЗ"]
+const RANGE := {"enemy": 20.0, "target": 20.0, "rad": 60.0}
+## Что рисуется поверх чего
+const ORDER := {"target": 0, "rad": 1, "enemy": 2, "goal": 3}
+
+var player: Node3D
+
+
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	set_anchors_preset(Control.PRESET_CENTER_TOP)
+	offset_left = -W * 0.5
+	offset_right = W * 0.5
+	offset_top = 8.0
+	offset_bottom = 8.0 + H
+
+
+func _process(_delta: float) -> void:
+	queue_redraw()
+
+
+## Курс камеры в градусах: 0 = север (-Z), 90 = восток (+X)
+func _heading() -> float:
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		return 0.0
+	var f := -cam.global_transform.basis.z
+	return fposmod(rad_to_deg(atan2(f.x, -f.z)), 360.0)
+
+
+func _x_of(diff: float) -> float:
+	return W * 0.5 + diff / SPAN * W
+
+
+func _fade(x: float) -> float:
+	return clampf((W * 0.5 - absf(x - W * 0.5)) / 60.0, 0.0, 1.0)
+
+
+func _diff(bearing: float, heading: float) -> float:
+	return fposmod(bearing - heading + 180.0, 360.0) - 180.0
+
+
+func _draw() -> void:
+	var heading := _heading()
+	# подложка с затуханием к краям
+	var xs: Array[float] = [0.0, 70.0, W - 70.0, W]
+	var alpha: Array[float] = [0.0, 0.62, 0.62, 0.0]
+	for i in 3:
+		var pts := PackedVector2Array([Vector2(xs[i], 0), Vector2(xs[i + 1], 0), Vector2(xs[i + 1], BAND), Vector2(xs[i], BAND)])
+		var a := Color(S.DARK, alpha[i])
+		var b := Color(S.DARK, alpha[i + 1])
+		draw_polygon(pts, PackedColorArray([a, b, b, a]))
+		draw_polyline_colors(PackedVector2Array([Vector2(xs[i], BAND), Vector2(xs[i + 1], BAND)]),
+			PackedColorArray([Color(S.LINE, alpha[i]), Color(S.LINE, alpha[i + 1])]), 1.0)
+	# деления и стороны света
+	for k in 24:
+		var deg := float(k) * 15.0
+		var d := _diff(deg, heading)
+		if absf(d) > SPAN * 0.5:
+			continue
+		var x := _x_of(d)
+		var f := _fade(x)
+		if k % 3 == 0:
+			var main := k % 6 == 0
+			S.text(self, S.head(600 if main else 400), Vector2(x, 15.0), LETTERS[int(k / 3.0)], 14 if main else 11,
+				Color(S.AMBER if k == 0 else (S.BONE if main else S.MUTED), f), 1)
+		else:
+			draw_line(Vector2(x, 5.0), Vector2(x, 12.0), Color(S.MUTED, f * 0.8), 1.0)
+	# указатель курса
+	draw_colored_polygon(PackedVector2Array([Vector2(W * 0.5 - 4, -3), Vector2(W * 0.5 + 4, -3), Vector2(W * 0.5, 3)]), S.AMBER)
+	_draw_marks(heading)
+
+
+func _marks() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var pp := player.global_position
+	for n in get_tree().get_nodes_in_group("target_dummy"):
+		var nd := n as Node3D
+		if nd == null or nd.get("_dead") == true:
+			continue
+		out.append({"pos": nd.global_position, "type": "enemy" if nd.is_in_group("enemy") else "target"})
+	var objective := {}
+	for n in get_tree().get_nodes_in_group("radiation_zone"):
+		var nd := n as Node3D
+		if nd == null:
+			continue
+		var m := {"pos": nd.global_position, "type": "rad"}
+		out.append(m)
+		if objective.is_empty() or pp.distance_to(nd.global_position) < pp.distance_to(objective["pos"]):
+			objective = m
+	if not objective.is_empty():
+		objective["type"] = "goal"
+	return out
+
+
+func _draw_marks(heading: float) -> void:
+	if player == null or not is_instance_valid(player):
+		return
+	var pp := player.global_position
+	var shown: Array[Dictionary] = []
+	for m in _marks():
+		var rel: Vector3 = m["pos"] - pp
+		var dist := Vector2(rel.x, rel.z).length()
+		var type: String = m["type"]
+		if type != "goal" and dist > float(RANGE[type]):
+			continue
+		var d := _diff(rad_to_deg(atan2(rel.x, -rel.z)), heading)
+		var edge := absf(d) > SPAN * 0.5 - 8.0
+		if edge and type != "goal":
+			continue
+		d = clampf(d, -SPAN * 0.5 + 8.0, SPAN * 0.5 - 8.0)
+		m["d"] = d
+		m["dist"] = dist
+		m["x"] = _x_of(d)
+		shown.append(m)
+	# важные и ближние рисуются последними
+	shown.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var oa: int = ORDER[a["type"]]
+		var ob: int = ORDER[b["type"]]
+		return oa < ob if oa != ob else float(a["dist"]) > float(b["dist"]))
+	var best: Dictionary = {}
+	for m in shown:
+		if absf(m["d"]) >= 7.0:
+			continue
+		if best.is_empty() or int(ORDER[m["type"]]) > int(ORDER[best["type"]]) or (m["type"] == best["type"] and absf(m["d"]) < absf(best["d"])):
+			best = m
+	for m in shown:
+		var type: String = m["type"]
+		var x: float = m["x"]
+		var a := 1.0 if type == "goal" else clampf(_fade(x) * 1.4, 0.0, 1.0) * clampf(1.3 - float(m["dist"]) / float(RANGE[type]), 0.35, 1.0)
+		_icon(Vector2(x, 25.0), m, a)
+	for m in shown:
+		if m == best or m["type"] == "goal" and (best.is_empty() or absf(float(m["x"]) - float(best["x"])) > 36.0):
+			S.text(self, S.body(), Vector2(float(m["x"]), BAND + 13.0), "%d м" % roundi(m["dist"]), 12, S.BONE, 1)
+
+
+func _icon(c: Vector2, m: Dictionary, a: float) -> void:
+	var shadow := Color(0, 0, 0, 0.75 * a)
+	match String(m["type"]):
+		"enemy":
+			draw_colored_polygon(_diamond(c, 6.0), shadow)
+			draw_colored_polygon(_diamond(c, 4.5), Color(S.BAD, a))
+		"goal":
+			draw_colored_polygon(_diamond(c, 7.0), shadow)
+			draw_colored_polygon(_diamond(c, 5.5), Color(S.AMBER, a))
+			draw_colored_polygon(_diamond(c, 2.3), shadow)
+		"target":
+			draw_arc(c, 3.5, 0.0, TAU, 14, shadow, 3.0)
+			draw_arc(c, 3.5, 0.0, TAU, 14, Color(S.BONE, a), 1.3)
+		"rad":
+			draw_circle(c, 5.0, shadow)
+			draw_circle(c, 3.5, Color(S.TOXIC, a))
+
+
+func _diamond(c: Vector2, r: float) -> PackedVector2Array:
+	return PackedVector2Array([c + Vector2(0, -r), c + Vector2(r, 0), c + Vector2(0, r), c + Vector2(-r, 0)])

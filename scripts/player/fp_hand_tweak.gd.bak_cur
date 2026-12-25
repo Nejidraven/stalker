@@ -1,0 +1,33 @@
+extends SkeletonModifier3D
+## Левая рука от первого лица при хвате цевья: кисть чуть левее от ствола, мизинец убран
+## (торчал справа от оружия). Включается вес w (0..1).
+
+var w: float = 0.0
+var shift_deg: float = -3.5
+var pinky_scale: float = 0.02
+
+var _ids: Dictionary = {}
+
+
+func _bone(n: String) -> int:
+	if not _ids.has(n):
+		_ids[n] = get_skeleton().find_bone(n)
+	return _ids[n]
+
+
+func _process_modification() -> void:
+	var sk := get_skeleton()
+	if sk == null or w < 0.001:
+		return
+	var ua := _bone("UpperArm.L")
+	if ua >= 0 and absf(shift_deg) > 0.001:
+		var parent := sk.get_bone_parent(ua)
+		var g := sk.get_bone_global_pose(ua)
+		var pg := sk.get_bone_global_pose(parent) if parent >= 0 else Transform3D.IDENTITY
+		var r := Basis(Vector3.UP, deg_to_rad(shift_deg * w))
+		var local := pg.affine_inverse() * Transform3D(r * g.basis, g.origin)
+		sk.set_bone_pose_rotation(ua, local.basis.get_rotation_quaternion())
+	var p1 := _bone("Pinky1.L")
+	if p1 >= 0:
+		var k := lerpf(1.0, pinky_scale, w)
+		sk.set_bone_pose_scale(p1, Vector3(k, k, k))

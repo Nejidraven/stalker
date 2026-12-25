@@ -1,0 +1,48 @@
+class_name AnimTweak
+extends RefCounted
+## Правки импортированных анимаций без перезаписи glb.
+
+## Качание корпуса в ходьбе и беге слишком сильное: сжимаем размах Spine/Chest к среднему положению
+## (бёдра и ноги не трогаем). k — какая доля размаха остаётся.
+static func soften_walk(ap: AnimationPlayer) -> void:
+	if ap == null:
+		return
+	for anim_name: StringName in ap.get_animation_list():
+		var s := String(anim_name)
+		if s.begins_with("fp_"):
+			continue
+		var k := 1.0
+		if s.begins_with("run"):
+			k = 0.55
+		elif s == "walk" or s == "walk_loop" or s == "walk_knife":
+			k = 0.4
+		elif s.begins_with("walk") or s.begins_with("aim_walk"):
+			k = 0.7
+		if k >= 1.0:
+			continue
+		var anim := ap.get_animation(anim_name)
+		if anim == null or anim.has_meta("walk_softened"):
+			continue
+		anim.set_meta("walk_softened", true)
+		for t in anim.get_track_count():
+			if anim.track_get_type(t) != Animation.TYPE_ROTATION_3D:
+				continue
+			var path := String(anim.track_get_path(t))
+			if not (path.ends_with(":Chest") or path.ends_with(":Spine")):
+				continue
+			var n := anim.track_get_key_count(t)
+			if n == 0:
+				continue
+			var ref := anim.track_get_key_value(t, 0) as Quaternion
+			var sum := Vector4.ZERO
+			for i in n:
+				var q := anim.track_get_key_value(t, i) as Quaternion
+				if q.dot(ref) < 0.0:
+					q = -q
+				sum += Vector4(q.x, q.y, q.z, q.w)
+			var avg := Quaternion(sum.x, sum.y, sum.z, sum.w).normalized()
+			for i in n:
+				var q2 := anim.track_get_key_value(t, i) as Quaternion
+				if q2.dot(avg) < 0.0:
+					q2 = -q2
+				anim.track_set_key_value(t, i, avg.slerp(q2, k))

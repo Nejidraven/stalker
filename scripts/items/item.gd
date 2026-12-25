@@ -3,14 +3,18 @@ extends Resource
 ## Описание предмета (ресурс). Один файл .tres = один вид предмета.
 ## Сами предметы в рюкзаке хранятся как пары {item, count}, см. inventory.gd.
 
-enum Category { MEDICINE, FOOD, AMMO, ARTIFACT, MISC, WEAPON }
+enum Category { MEDICINE, FOOD, AMMO, ARTIFACT, MISC, WEAPON, ARMOR }
 
 @export var id: StringName
 @export var display_name: String = "Предмет"
 @export_multiline var description: String = ""
 @export var icon: Texture2D
+## Сколько клеток занимает в рюкзаке (ширина, высота)
+@export var grid_size: Vector2i = Vector2i.ONE
 ## Вес одной штуки, кг
 @export var weight: float = 0.1
+## цена покупки у торговца за 1 шт.; продаётся за половину
+@export var price: int = 0
 @export var category: Category = Category.MISC
 ## Сколько штук помещается в одну ячейку
 @export var max_stack: int = 1
@@ -42,5 +46,7 @@ func category_name() -> String:
 			return "Артефакт"
 		Category.WEAPON:
 			return "Оружие"
+		Category.ARMOR:
+			return "Броня"
 		_:
 			return "Разное"

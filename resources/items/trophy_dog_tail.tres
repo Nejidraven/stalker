@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="Item" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/items/item.gd" id="1_item"]
+[ext_resource type="Texture2D" path="res://assets/icons/trophy_dog_tail.png" id="2_icon"]
+
+[resource]
+script = ExtResource("1_item")
+id = &"trophy_dog_tail"
+display_name = "Хвост загонщика"
+description = "Трофей с мутировавшего пса. Торговцы берут такие охотно."
+icon = ExtResource("2_icon")
+weight = 0.6
+price = 900
+category = 4
+max_stack = 5
+world_color = Color(0.35, 0.2, 0.2, 1)
+world_model = "res://assets/trophy_dog_tail.glb"

@@ -13,6 +13,8 @@ extends MeshInstance3D
 @export var grass_color: Color = Color(0.30, 0.33, 0.22)
 @export var dirt_color: Color = Color(0.25, 0.22, 0.17)
 
+const Layout := preload("res://scripts/world/zone_layout.gd")
+
 var _noise: FastNoiseLite
 
 
@@ -35,6 +37,16 @@ func _notification(what: int) -> void:
 
 ## Высота ландшафта в точке (x, z). Используется и для расстановки объектов.
 func get_height(x: float, z: float) -> float:
+	var y := _raw_height(x, z)
+	for h: Array in Layout.HANGARS:
+		var c: Vector2 = h[0]
+		var d := Vector2(x, z).distance_to(c)
+		if d < Layout.PAD_RADIUS + Layout.PAD_FALL:
+			y = lerpf(y, _raw_height(c.x, c.y), 1.0 - smoothstep(Layout.PAD_RADIUS, Layout.PAD_RADIUS + Layout.PAD_FALL, d))
+	return y
+
+
+func _raw_height(x: float, z: float) -> float:
 	_ensure_noise()
 	var dist := Vector2(x, z).length()
 	var flat_factor := smoothstep(flat_radius, flat_radius + flat_falloff, dist)

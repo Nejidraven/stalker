@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="Item" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/items/item.gd" id="1_item"]
+[ext_resource type="Texture2D" path="res://assets/icons/trophy_dog_fang.png" id="2_icon"]
+
+[resource]
+script = ExtResource("1_item")
+id = &"trophy_dog_fang"
+display_name = "Клык загонщика"
+description = "Крупный клык мутировавшего пса."
+icon = ExtResource("2_icon")
+weight = 0.1
+price = 400
+category = 4
+max_stack = 5
+world_color = Color(0.75, 0.68, 0.5, 1)
+world_model = "res://assets/trophy_dog_fang.glb"
